@@ -22,7 +22,7 @@ test('every move is on disk as soon as it is made', (t) => {
   const store = StateStore.create(dir);
   store.setQueue([issue]);
   for (const status of ['fixing', 'verifying', 'rejected'] as const) {
-    store.move(issue.key, status, status === 'rejected' ? 'tests failed' : undefined);
+    store.move(issue.key, status, status === 'rejected' ? { reason: 'tests failed' } : {});
     assert.equal(StateStore.load(dir)!.state.issues[0]!.status, status);
   }
   assert.equal(StateStore.load(dir)!.state.issues[0]!.reason, 'tests failed');
@@ -35,6 +35,30 @@ test('illegal moves and a second plan are refused', (t) => {
   assert.throws(() => store.move('missing', 'fixing'), /Unknown issue/);
   assert.throws(() => store.setQueue([issue]), /already planned/);
   assert.equal(store.state.issues[0]!.status, 'queued');
+});
+
+test('an issue can go back to fixing once, and its attempts are saved', (t) => {
+  const dir = directory(t);
+  const store = StateStore.create(dir);
+  store.setQueue([issue]);
+  store.move(issue.key, 'fixing');
+  store.move(issue.key, 'verifying');
+  store.move(issue.key, 'fixing', { reason: 'tests failed' });
+  store.move(issue.key, 'verifying');
+  assert.throws(() => store.move(issue.key, 'fixing'), /used its 2 attempts/);
+  assert.equal(StateStore.load(dir)!.issue(issue.key).attempts, 2);
+  store.move(issue.key, 'accepted');
+  assert.equal(store.issue(issue.key).reason, undefined);
+});
+
+test('skipping a target takes only its unfinished issues out of the queue', (t) => {
+  const store = StateStore.create(directory(t));
+  store.setQueue([issue, fakeIssue('ISSUE-2'), { ...fakeIssue('ISSUE-3'), target: 'other' }]);
+  store.move(issue.key, 'fixing');
+  store.move(issue.key, 'rejected');
+  assert.deepEqual(store.skipTarget('fake_project', 'no baseline'), ['ISSUE-2']);
+  assert.deepEqual(store.state.issues.map(({ key }) => key), ['ISSUE-1', 'ISSUE-3']);
+  assert.equal(store.state.skipped[0]!.reason, 'no baseline');
 });
 
 test('duplicate issue keys are refused', (t) => {

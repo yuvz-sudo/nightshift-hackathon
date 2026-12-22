@@ -1,0 +1,188 @@
+import { execFile } from 'node:child_process';
+import { existsSync, realpathSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+
+/** Nothing from the target repository may run or change what these commands do. */
+const SAFE_CONFIG = [
+  'core.hooksPath=/dev/null',
+  'core.fsmonitor=false',
+  'core.autocrlf=false',
+  'commit.gpgSign=false',
+  'gc.auto=0',
+  'user.name=Nightshift crew',
+  'user.email=nightshift@localhost',
+].flatMap((setting) => ['-c', setting]);
+
+const ISSUE_TRAILER = 'Nightshift-Issue';
+
+export interface ChangedFile {
+  readonly path: string;
+  /** Git's letter: `A` added, `M` modified, `D` deleted, `T` type changed. */
+  readonly status: string;
+  readonly added: number;
+  readonly removed: number;
+  readonly binary: boolean;
+  /** A link, a submodule, or a changed file mode. */
+  readonly specialMode: boolean;
+}
+
+export interface Diff {
+  /** Applies with `git apply`. */
+  readonly patch: string;
+  readonly files: readonly ChangedFile[];
+}
+
+/**
+ * A worktree together with its git directory. Commands name both, so a `.git` file that was edited
+ * inside the worktree has no effect.
+ */
+export interface Worktree {
+  readonly path: string;
+  readonly gitDir: string;
+}
+
+export async function git(args: readonly string[], cwd?: string): Promise<string> {
+  try {
+    const { stdout } = await run('git', [...SAFE_CONFIG, ...args], {
+      cwd,
+      maxBuffer: 64 * 1024 * 1024,
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
+    });
+    return stdout;
+  } catch (error) {
+    const stderr = (error as { stderr?: string }).stderr?.trim();
+    throw new Error(`git failed: ${stderr || (error as Error).message}`, { cause: error });
+  }
+}
+
+const inTree = (tree: Worktree, args: readonly string[]) =>
+  git([`--git-dir=${tree.gitDir}`, `--work-tree=${tree.path}`, ...args], tree.path);
+
+export async function resolveCommit(repo: string, ref: string): Promise<string> {
+  return (await git(['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`])).trim();
+}
+
+export async function branchExists(repo: string, branch: string): Promise<boolean> {
+  return (await git(['-C', repo, 'for-each-ref', '--format=%(refname)', `refs/heads/${branch}`])).trim() === `refs/heads/${branch}`;
+}
+
+/** Creates the branch without checking it out. Fails if it exists. */
+export async function createBranch(repo: string, branch: string, commit: string): Promise<void> {
+  await git(['-C', repo, 'update-ref', `refs/heads/${branch}`, commit, '0'.repeat(40)]);
+}
+
+/** Every checkout of the repository, the main clone included, by real path. */
+export async function listWorktrees(repo: string): Promise<string[]> {
+  const listing = await git(['-C', repo, 'worktree', 'list', '--porcelain', '-z']);
+  return listing
+    .split('\0')
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length))
+    .map((path) => (existsSync(path) ? realpathSync(path) : path));
+}
+
+export async function addWorktree(repo: string, path: string, commit: string): Promise<Worktree> {
+  await git(['-C', repo, 'worktree', 'add', '--quiet', '--detach', path, commit]);
+  return openWorktree(path);
+}
+
+/** Only for a worktree whose `.git` file no fixer could edit. */
+export async function openWorktree(path: string): Promise<Worktree> {
+  return { path: realpathSync(path), gitDir: (await git(['-C', path, 'rev-parse', '--absolute-git-dir'])).trim() };
+}
+
+export async function removeWorktree(repo: string, path: string): Promise<void> {
+  rmSync(path, { recursive: true, force: true });
+  await git(['-C', repo, 'worktree', 'prune']);
+}
+
+/** Puts a worktree back to `commit`. Ignored files, such as installed packages, stay. */
+export async function resetWorktree(tree: Worktree, commit: string): Promise<void> {
+  // Left behind when a crash interrupted git. Nothing else uses this worktree.
+  rmSync(join(tree.gitDir, 'index.lock'), { force: true });
+  await inTree(tree, ['reset', '--quiet', '--hard', commit]);
+  await inTree(tree, ['clean', '--quiet', '-ffd']);
+}
+
+/** Everything that differs from `commit`, new files included. Ignored files are left out. */
+export async function diffWorktree(tree: Worktree, commit: string): Promise<Diff> {
+  await inTree(tree, ['add', '--all', '.']);
+  return diffTrees(tree, commit, (await inTree(tree, ['write-tree'])).trim());
+}
+
+async function diffTrees(tree: Worktree, from: string, to: string): Promise<Diff> {
+  const diff = (args: readonly string[]) =>
+    inTree(tree, ['diff-tree', '-r', '--no-renames', '--no-ext-diff', '--no-textconv', ...args, from, to]);
+  const patch = await diff(['-p', '--binary']);
+  const sizes = new Map(
+    (await diff(['--numstat', '-z'])).split('\0').filter(Boolean).map((entry) => {
+      const [added = '', removed = '', ...path] = entry.split('\t');
+      return [path.join('\t'), { added, removed }] as const;
+    }),
+  );
+  // Pairs of `:<old mode> <new mode> <old id> <new id> <status>` and the path.
+  const raw = (await diff(['--raw', '-z'])).split('\0');
+  const files: ChangedFile[] = [];
+  for (let index = 0; index + 1 < raw.length; index += 2) {
+    const [oldMode = '', newMode = '', , , status = ''] = raw[index]!.slice(1).split(' ');
+    const path = raw[index + 1]!;
+    const size = sizes.get(path);
+    const binary = size?.added === '-';
+    const expectedMode = status === 'A' ? '100644' : oldMode;
+    files.push({
+      path,
+      status,
+      added: binary ? 0 : Number(size?.added ?? 0),
+      removed: binary ? 0 : Number(size?.removed ?? 0),
+      binary,
+      specialMode: status !== 'D' && (newMode !== expectedMode || !newMode.startsWith('100')),
+    });
+  }
+  return { patch, files };
+}
+
+/** Applies a saved patch to a clean worktree at `commit`. Returns the resulting tree and what changed. */
+export async function applyPatch(tree: Worktree, commit: string, patchPath: string): Promise<Diff & { readonly tree: string }> {
+  await inTree(tree, ['apply', '--index', '--binary', '--whitespace=nowarn', patchPath]);
+  const id = (await inTree(tree, ['write-tree'])).trim();
+  return { tree: id, ...(await diffTrees(tree, commit, id)) };
+}
+
+/** The commit an earlier attempt already made for this issue, if any. */
+export async function findIssueCommit(repo: string, base: string, branch: string, key: string): Promise<string | undefined> {
+  const format = `--format=%H%n%(trailers:key=${ISSUE_TRAILER},valueonly)`;
+  const log = await git(['-C', repo, 'log', '-z', format, `${base}..refs/heads/${branch}`]);
+  for (const entry of log.split('\0')) {
+    const [commit, ...values] = entry.trim().split('\n');
+    if (commit && values.some((value) => value.trim() === key)) return commit;
+  }
+  return undefined;
+}
+
+export interface FixCommit {
+  readonly branch: string;
+  readonly parent: string;
+  readonly tree: string;
+  readonly key: string;
+  readonly message: string;
+}
+
+/** Commits a tree on the branch without a checkout. The branch moves only if it is still at `parent`. */
+export async function commitTree(repo: string, { branch, parent, tree, key, message }: FixCommit): Promise<string> {
+  const commit = (await git(['-C', repo, 'commit-tree', tree, '-p', parent, '-m', message, '-m', `${ISSUE_TRAILER}: ${key}`])).trim();
+  await git(['-C', repo, 'update-ref', `refs/heads/${branch}`, commit, parent]);
+  return commit;
+}
+
+/** A file as it was at `commit`, or undefined when it did not exist. */
+export async function readFileAt(repo: string, commit: string, path: string): Promise<string | undefined> {
+  const listed = await git(['-C', repo, 'ls-tree', '-z', '--name-only', commit, '--', path]);
+  return listed === '' ? undefined : git(['-C', repo, 'cat-file', 'blob', `${commit}:${path}`]);
+}
+
+export async function listFiles(repo: string, commit: string): Promise<string[]> {
+  return (await git(['-C', repo, 'ls-tree', '-r', '-z', '--name-only', commit])).split('\0').filter(Boolean);
+}

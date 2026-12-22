@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   AgentWorkflowRunner,
   OmegaRuntime,
@@ -10,19 +11,26 @@ import {
   type AgentWorkflowRunInput,
   type JsonObject,
 } from '@future-agi/omega-core';
-import type { Agents } from './agents.ts';
-import { EventLog, HEARTBEAT_MS } from './events.ts';
+import type { Agents, FixOutcome, IssueContext, Verdict } from './agents.ts';
+import { EventLog, HEARTBEAT_MS, type LogEvent } from './events.ts';
 import { acquireLock } from './lock.ts';
-import { StateStore, isFinished, readJson, writeJsonAtomic } from './state.ts';
+import { MAX_ATTEMPTS, StateStore, isFinished, readJson, writeJsonAtomic } from './state.ts';
+import { TargetUnusableError } from './targets.ts';
 
 const STEPS = ['planner', 'fixer', 'verifier', 'reporter'] as const;
 type Step = (typeof STEPS)[number];
 
-/** Omega's ceiling for loop passes, so also the most issues one run can hold. */
-export const MAX_ISSUES = 1000;
+/** Omega's ceiling for loop passes. Each attempt at an issue takes one. */
+const MAX_PASSES = 1000;
 
-/** Planner and reporter once, fixer and verifier once per issue. Omega's default of 64 stops at 31 issues. */
-const MAX_SUPERSTEPS = 2 + 2 * MAX_ISSUES;
+/** The most issues one run can hold. */
+export const MAX_ISSUES = MAX_PASSES / MAX_ATTEMPTS;
+
+/** Planner and reporter once, fixer and verifier once per pass. Omega's default of 64 stops at 31 passes. */
+const MAX_SUPERSTEPS = 2 + 2 * MAX_PASSES;
+
+/** Longer than a guard needs to notice that the crew was killed and to stop what it had started. */
+const GUARD_STOP_MS = 1000;
 
 export const crewWorkflow: AgentWorkflow = {
   id: 'nightshift-crew',
@@ -34,8 +42,8 @@ export const crewWorkflow: AgentWorkflow = {
   edges: [
     { id: 'planner-fixer', source: 'planner', target: 'fixer' },
     { id: 'fixer-verifier', source: 'fixer', target: 'verifier' },
-    // One issue per pass, until none is left unfinished.
-    workflowLoopEdge('verifier', 'fixer', { until: { path: 'output.content.remaining', equals: 0 }, maxPasses: MAX_ISSUES }),
+    // One attempt at one issue per pass, until none is left unfinished.
+    workflowLoopEdge('verifier', 'fixer', { until: { path: 'output.content.remaining', equals: 0 }, maxPasses: MAX_PASSES }),
     { id: 'verifier-reporter', source: 'verifier', target: 'reporter' },
   ],
 };
@@ -45,16 +53,41 @@ export const crewWorkflow: AgentWorkflow = {
  * thinks it is, so a step replayed after a crash does not repeat finished work.
  */
 function stepBodies(agents: Agents, store: StateStore, log: EventLog): Record<Step, () => Promise<JsonObject>> {
-  const move = (...[key, to, reason]: Parameters<StateStore['move']>) => {
-    store.move(key, to, reason);
-    log.write('issue.moved', { issue: key, to, ...(reason === undefined ? {} : { reason }) });
+  const logEvent: LogEvent = (event, details) => log.write(event, details);
+  const move = (...[key, to, details = {}]: Parameters<StateStore['move']>) => {
+    store.move(key, to, details);
+    const issue = store.issue(key);
+    log.write('issue.moved', { issue: key, to, attempt: issue.attempts, ...details });
+    if (isFinished(issue)) {
+      log.write('issue.finished', { issue: key, target: issue.target, status: to, attempts: issue.attempts, timesMs: issue.timesMs });
+    }
   };
   const remaining = () => store.state.issues.filter((issue) => !isFinished(issue)).length;
+  const contextOf = (key: string): IssueContext => ({ log: logEvent, addTime: (phase, ms) => store.addTime(key, phase, ms) });
+  const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+  const skipTarget = (target: string, error: unknown) => {
+    const reason = `The target cannot be used: ${messageOf(error)}`;
+    log.write('target.skipped', { target, reason, issues: store.skipTarget(target, reason) });
+  };
+  /** Whether the target can be worked on. If not, its issues leave the queue. */
+  const prepare = async (target: string): Promise<boolean> => {
+    try {
+      await agents.verifier.prepareTarget(target, logEvent);
+      return true;
+    } catch (error) {
+      skipTarget(target, error);
+      return false;
+    }
+  };
+
+  /** The issue this process itself sent back to `fixing`. Any other one found there was interrupted. */
+  let retrying: string | undefined;
 
   return {
     async planner() {
       if (!store.state.planned) {
-        const { queue, skipped } = await agents.planner.plan((event, details) => log.write(event, details));
+        const { queue, skipped } = await agents.planner.plan(logEvent);
         if (queue.length > MAX_ISSUES) throw new Error(`The planner queued more than ${MAX_ISSUES} issues.`);
         store.setQueue(queue, skipped);
         log.write('queue.planned', {
@@ -69,32 +102,60 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog): Record<St
     },
 
     async fixer() {
-      const issue = store.state.issues.find((candidate) => !isFinished(candidate));
-      // An issue already in `verifying` was fixed before the interruption: it only needs verifying.
-      if (issue && issue.status !== 'verifying') {
-        if (issue.status === 'fixing') {
-          log.write('issue.interrupted', { issue: issue.key });
-          await agents.fixer.recreateWorktree(issue);
-        } else {
-          move(issue.key, 'fixing');
+      for (;;) {
+        const issue = store.state.issues.find((candidate) => !isFinished(candidate));
+        // An issue already in `verifying` was fixed before the interruption: it only needs verifying.
+        if (!issue || issue.status === 'verifying') break;
+        const { key, target } = issue;
+        if (!(await prepare(target))) continue;
+
+        const interrupted = issue.status === 'fixing' && key !== retrying;
+        retrying = undefined;
+        if (interrupted) log.write('issue.interrupted', { issue: key });
+        if (issue.status === 'queued') move(key, 'fixing');
+        let outcome: FixOutcome;
+        try {
+          if (interrupted) await agents.fixer.recreateWorktree(store.issue(key));
+          outcome = await agents.fixer.fix(store.issue(key), contextOf(key));
+        } catch (error) {
+          if (error instanceof TargetUnusableError) {
+            skipTarget(target, error);
+            continue;
+          }
+          outcome = { fixed: false, reason: `The fixer failed: ${messageOf(error)}` };
         }
-        await agents.fixer.fix(issue);
-        move(issue.key, 'verifying');
+        if (outcome.fixed) move(key, 'verifying');
+        else move(key, 'rejected', { reason: outcome.reason });
+        break;
       }
       return { remaining: remaining() };
     },
 
     async verifier() {
       const issue = store.state.issues.find((candidate) => candidate.status === 'verifying');
-      if (issue) {
-        const verdict = await agents.verifier.verify(issue);
-        move(issue.key, verdict.accepted ? 'accepted' : 'rejected', verdict.reason);
+      if (issue && (await prepare(issue.target))) {
+        const { key, attempts } = issue;
+        let verdict: Verdict;
+        try {
+          verdict = await agents.verifier.verify(issue, contextOf(key));
+        } catch (error) {
+          verdict = { accepted: false, reason: `The verifier failed: ${messageOf(error)}` };
+        }
+        const { accepted, reason = 'No reason given.', commit, sonarqube } = verdict;
+        if (accepted) {
+          move(key, 'accepted', { ...(commit === undefined ? {} : { commit }), ...(sonarqube === undefined ? {} : { sonarqube }) });
+        } else if (attempts < MAX_ATTEMPTS) {
+          move(key, 'fixing', { reason });
+          retrying = key;
+        } else {
+          move(key, 'rejected', { reason });
+        }
       }
       return { remaining: remaining() };
     },
 
     async reporter() {
-      await agents.reporter.report(store.state);
+      await agents.reporter.report(store.state, logEvent);
       return { remaining: remaining() };
     },
   };
@@ -163,7 +224,8 @@ function findUnfinishedRun(runsDir: string): { runDir: string; store: StateStore
 
 export interface CrewOptions {
   readonly runsDir: string;
-  readonly agents: Agents;
+  /** A function gets the run's directory, for agents that keep files there. */
+  readonly agents: Agents | ((runDir: string) => Agents);
   readonly heartbeatMs?: number;
 }
 
@@ -181,13 +243,14 @@ export async function runCrew({ runsDir, agents, heartbeatMs = HEARTBEAT_MS }: C
     if (unfinished) {
       store.recordRestart();
       log.write('run.restarted', { restarts: store.state.restarts, pid: process.pid });
+      await sleep(GUARD_STOP_MS);
     } else {
       log.write('run.started', { pid: process.pid });
     }
 
     const stopHeartbeat = log.startHeartbeat(heartbeatMs);
     try {
-      await runWorkflow(agents, runDir, store, log);
+      await runWorkflow(typeof agents === 'function' ? agents(runDir) : agents, runDir, store, log);
       store.complete();
       log.write('run.completed');
     } catch (error) {

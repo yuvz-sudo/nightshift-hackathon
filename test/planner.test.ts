@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
-import { parseTargets, plannerConfig } from '../src/config.ts';
+import { fixerConfig, loadTargets, plannerConfig } from '../src/config.ts';
 import { runCrew } from '../src/crew.ts';
 import { createPlanner, type PlannerConfig } from '../src/planner.ts';
 import { fetchOpenIssues, parseEffort } from '../src/sonar.ts';
 import { StateStore } from '../src/state.ts';
+import { parseTargets } from '../src/targets.ts';
 import { fakeAgents } from './fakes.ts';
 import { PROJECT, queueAll, rawIssue, startModel, startSonar, type ModelInput, type SonarOptions } from './servers.ts';
 
@@ -41,7 +42,7 @@ async function planner(
   const { events, log } = recorder();
   const instance = createPlanner({
     sonar: { url, organization: 'acme' },
-    targets: [{ projectKey: PROJECT, skipRulePrefixes: ['docker:'] }],
+    targets: [{ projectKey: PROJECT, skipRulePrefixes: ['docker:'], allowedPaths: ['web/src/'] }],
     model: 'ollama:test-model:latest',
     maxIssues: 1000,
     env: { OLLAMA_HOST: model.url },
@@ -155,11 +156,12 @@ test('vulnerabilities and the rules a target excludes never reach the agent', as
     rawIssue('V', { type: 'VULNERABILITY' }),
     rawIssue('D', { rule: 'docker:S6471' }),
     rawIssue('P', { component: PROJECT }),
+    rawIssue('G', { component: `${PROJECT}:lib/generated.js` }),
   ];
   const { plan, calls } = await planner(t, issues, queueAll);
   const { queue, skipped } = await plan();
   assert.deepEqual(keys(queue), ['A']);
-  assert.deepEqual(keys(skipped), ['V', 'D', 'P']);
+  assert.deepEqual(keys(skipped), ['V', 'D', 'P', 'G']);
   assert.deepEqual(keys(calls[0]!.input.issues), ['A']);
 });
 
@@ -224,6 +226,37 @@ test('issues over the cap are skipped with that reason', async (t) => {
   ]);
 });
 
+function twoTargets(url: string, modelUrl: string): PlannerConfig {
+  const target = (projectKey: string) => ({ projectKey, skipRulePrefixes: [], allowedPaths: ['src/'] });
+  return {
+    sonar: { url, organization: 'acme' }, targets: [target('one'), target('two')],
+    model: 'ollama:test-model', maxIssues: 10, env: { OLLAMA_HOST: modelUrl },
+  };
+}
+
+test('the queue follows the order of the targets, then the order of the agent', async (t) => {
+  const issue = (project: string, key: string, severity: string) => rawIssue(key, { component: `${project}:src/a.js`, severity });
+  const { url } = await startSonar(t, {
+    projects: { one: [issue('one', 'A', 'CRITICAL'), issue('one', 'B', 'MAJOR')], two: [issue('two', 'C', 'INFO')] },
+  });
+  const model = await startModel(t, queueAll);
+  const { queue } = await createPlanner(twoTargets(url, model.url)).plan(recorder().log);
+  assert.deepEqual(keys(queue), ['B', 'A', 'C']);
+});
+
+test('a target that cannot be read is logged and the others are planned', async (t) => {
+  const { url } = await startSonar(t, { projects: { two: [rawIssue('C', { component: 'two:src/a.js' })] } });
+  const model = await startModel(t, queueAll);
+  const { events, log } = recorder();
+  assert.deepEqual(keys((await createPlanner(twoTargets(url, model.url)).plan(log)).queue), ['C']);
+  assert.equal(named(events, 'target.unreadable')[0]!.target, 'one');
+});
+
+test('planning fails when no target can be read', async (t) => {
+  const { url } = await startSonar(t, { projects: {} });
+  await assert.rejects(createPlanner(twoTargets(url, 'http://127.0.0.1:1')).plan(recorder().log), /No target could be read.*one.*two/);
+});
+
 // --- Whole runs, settings and secrets
 
 function directory(t: TestContext): string {
@@ -246,7 +279,7 @@ test('a run saves and logs the plan, and the token never reaches a file, even wh
   const model = await startModel(t, queueAll);
   const real = createPlanner({
     sonar: { url: server.url, organization: 'acme', token: TOKEN, retryDelaysMs: [1] },
-    targets: [{ projectKey: PROJECT, skipRulePrefixes: [] }],
+    targets: [{ projectKey: PROJECT, skipRulePrefixes: [], allowedPaths: ['web/src/'] }],
     model: 'ollama:test-model',
     maxIssues: 10,
     env: { OLLAMA_HOST: model.url },
@@ -271,7 +304,7 @@ test('a failed run does not write or throw the token', async (t) => {
   const server = await startSonar(t, { failures: [401], errorBody: `Bad token ${TOKEN}` });
   const real = createPlanner({
     sonar: { url: server.url, organization: 'acme', token: TOKEN },
-    targets: [{ projectKey: PROJECT, skipRulePrefixes: [] }],
+    targets: [{ projectKey: PROJECT, skipRulePrefixes: [], allowedPaths: ['web/src/'] }],
     model: 'ollama:test-model',
     maxIssues: 10,
     env: {},
@@ -287,7 +320,7 @@ test('a failed run does not write or throw the token', async (t) => {
 
 test('the plan command prints the queue and skipped issues, without the token', async (t) => {
   const cwd = directory(t);
-  const component = 'yuvz-sudo_Paytm-Hackathon:web/src/App.tsx';
+  const component = 'yuvz-sudo_Paytm-Hackathon:dukaan-saathi/frontend/src/App.tsx';
   const server = await startSonar(t, {
     issues: [rawIssue('A', { component, message: TOKEN }), rawIssue('V', { component, type: 'VULNERABILITY' })],
   });
@@ -300,6 +333,7 @@ test('the plan command prints the queue and skipped issues, without the token', 
       SONAR_ORGANIZATION: 'acme',
       SONAR_URL: server.url,
       CREW_MODEL: 'ollama:test-model',
+      CREW_TARGETS: 'yuvz-sudo_Paytm-Hackathon',
       OLLAMA_HOST: model.url,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -307,7 +341,7 @@ test('the plan command prints the queue and skipped issues, without the token', 
   const [stdout, stderr] = await Promise.all([text(child.stdout), text(child.stderr), once(child, 'exit')]);
   assert.equal(child.exitCode, 0, stderr);
   assert.match(stdout, /Found 2, queued 1, skipped 1\./);
-  assert.match(stdout, /1\. A .*web\/src\/App\.tsx:45/);
+  assert.match(stdout, /1\. A .*frontend\/src\/App\.tsx:45/);
   assert.match(stdout, /- V .*\n {2}Reason: Security vulnerabilities need a person\./);
   assert.ok(!`${stdout}${stderr}`.includes(TOKEN));
   assert.deepEqual(readdirSync(cwd), []);
@@ -318,7 +352,14 @@ test('settings are checked, and errors never quote the token', () => {
   const config = plannerConfig({ ...env, SONAR_TOKEN: '', SONAR_URL: '', CREW_MAX_ISSUES: '' });
   assert.equal(config.sonar.url, 'https://sonarcloud.io');
   assert.equal(config.sonar.token, undefined);
-  assert.equal(config.maxIssues, 1000);
+  assert.equal(config.maxIssues, 500);
+  assert.equal(config.targets.length, 3);
+  assert.deepEqual(plannerConfig({ ...env, CREW_TARGETS: 'yuvz-sudo_validator.js' }).targets.length, 1);
+  assert.throws(() => plannerConfig({ ...env, CREW_TARGETS: 'nope' }), /CREW_TARGETS/);
+  assert.deepEqual(fixerConfig({ CREW_FIXER_MODEL: 'ollama:qwen3-coder:latest' }), {
+    service: 'ollama', model: 'qwen3-coder:latest', timeoutSeconds: 900, knownSecrets: [],
+  });
+  assert.throws(() => fixerConfig({ CREW_FIXER_MODEL: 'qwen' }), /service:model/);
   assert.equal(plannerConfig({ ...env, SONAR_URL: 'https://sonarqube.us' }).sonar.url, 'https://sonarqube.us');
 
   assert.throws(() => plannerConfig({ ...env, CREW_MODEL: '' }), /Set CREW_MODEL/);
@@ -333,7 +374,13 @@ test('settings are checked, and errors never quote the token', () => {
 });
 
 test('a malformed target list is refused', () => {
-  assert.throws(() => parseTargets('[]'), /must list targets/);
-  assert.throws(() => parseTargets('[{"projectKey":"a"}]'), /skipRulePrefixes/);
-  assert.throws(() => parseTargets('[{"projectKey":"a","skipRulePrefixes":[]},{"projectKey":"a","skipRulePrefixes":[]}]'), /twice/);
+  const [target] = loadTargets();
+  const parse = (...targets: unknown[]) => parseTargets(JSON.stringify(targets));
+  assert.equal(parse(target).length, 1);
+  assert.throws(() => parse(), /must list targets/);
+  assert.throws(() => parse({ ...target, skipRulePrefixes: undefined }), /skipRulePrefixes/);
+  assert.throws(() => parse({ ...target, allowedPaths: ['src'] }), /allowedPaths/);
+  assert.throws(() => parse({ ...target, allowedPaths: ['../'] }), /allowedPaths/);
+  assert.throws(() => parse({ ...target, checks: [] }), /checks/);
+  assert.throws(() => parse(target, target), /twice/);
 });

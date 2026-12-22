@@ -22,10 +22,24 @@ export interface SkippedIssue extends Issue {
   readonly reason: string;
 }
 
+/** `waiting` is time lost to usage limits and lost connections. It is not part of the other phases. */
+export type Phase = 'fixing' | 'checking' | 'review' | 'waiting';
+
 export interface IssueRecord extends Issue {
   status: IssueStatus;
+  /** Why it was rejected. While it is being fixed again: why the first attempt was. */
   reason?: string;
+  /** How often it moved to `fixing`. A wait or a crash does not count. */
+  attempts: number;
+  timesMs: Record<Phase, number>;
+  /** The accepted fix on the integration branch. */
+  commit?: string;
+  /** What SonarQube itself says about the accepted fix. */
+  sonarqube?: string;
 }
+
+/** The first try and one retry. */
+export const MAX_ATTEMPTS = 2;
 
 export interface RunState {
   status: 'running' | 'completed';
@@ -37,8 +51,8 @@ export interface RunState {
 
 const MOVES: Record<IssueStatus, readonly IssueStatus[]> = {
   queued: ['fixing'],
-  fixing: ['verifying'],
-  verifying: ['accepted', 'rejected'],
+  fixing: ['verifying', 'rejected'],
+  verifying: ['accepted', 'rejected', 'fixing'],
   accepted: [],
   rejected: [],
 };
@@ -48,11 +62,11 @@ export function isFinished(issue: IssueRecord): boolean {
 }
 
 /** Writes to a temp file, then renames, so a reader sees the old content or the new, never part of one. */
-export function writeJsonAtomic(path: string, value: unknown): void {
+export function writeFileAtomic(path: string, text: string): void {
   const temp = `${path}.tmp`;
   const file = openSync(temp, 'w');
   try {
-    writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+    writeFileSync(file, text);
     fsyncSync(file);
   } finally {
     closeSync(file);
@@ -64,6 +78,10 @@ export function writeJsonAtomic(path: string, value: unknown): void {
   } finally {
     closeSync(directory);
   }
+}
+
+export function writeJsonAtomic(path: string, value: unknown): void {
+  writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 /** Returns undefined when the file does not exist. Any other failure throws. */
@@ -119,18 +137,53 @@ export class StateStore {
     this.#save({
       ...this.#state,
       planned: true,
-      issues: issues.map((issue) => ({ ...issue, status: 'queued' })),
+      issues: issues.map((issue) => ({
+        ...issue,
+        status: 'queued',
+        attempts: 0,
+        timesMs: { fixing: 0, checking: 0, review: 0, waiting: 0 },
+      })),
       skipped: [...skipped],
     });
   }
 
-  move(key: string, to: IssueStatus, reason?: string): void {
+  issue(key: string): IssueRecord {
     const issue = this.#state.issues.find((candidate) => candidate.key === key);
     if (!issue) throw new Error(`Unknown issue ${key}.`);
+    return issue;
+  }
+
+  move(key: string, to: IssueStatus, details: Pick<IssueRecord, 'reason' | 'commit' | 'sonarqube'> = {}): void {
+    const issue = this.issue(key);
     if (!MOVES[issue.status].includes(to)) {
       throw new Error(`Issue ${key} cannot move from ${issue.status} to ${to}.`);
     }
-    const next: IssueRecord = { ...issue, status: to, ...(reason === undefined ? {} : { reason }) };
+    if (to === 'fixing' && issue.attempts >= MAX_ATTEMPTS) {
+      throw new Error(`Issue ${key} has used its ${MAX_ATTEMPTS} attempts.`);
+    }
+    const next: IssueRecord = { ...issue, ...details, status: to, attempts: issue.attempts + (to === 'fixing' ? 1 : 0) };
+    // The reason of a rejected first attempt no longer applies.
+    if (to === 'accepted') delete next.reason;
+    this.#replace(issue, next);
+  }
+
+  addTime(key: string, phase: Phase, ms: number): void {
+    const issue = this.issue(key);
+    this.#replace(issue, { ...issue, timesMs: { ...issue.timesMs, [phase]: issue.timesMs[phase] + Math.round(ms) } });
+  }
+
+  /** Takes every unfinished issue of a target out of the queue. Returns their keys. */
+  skipTarget(target: string, reason: string): string[] {
+    const dropped = this.#state.issues.filter((issue) => issue.target === target && !isFinished(issue));
+    this.#save({
+      ...this.#state,
+      issues: this.#state.issues.filter((issue) => !dropped.includes(issue)),
+      skipped: [...this.#state.skipped, ...dropped.map((issue) => ({ ...issue, reason }))],
+    });
+    return dropped.map((issue) => issue.key);
+  }
+
+  #replace(issue: IssueRecord, next: IssueRecord): void {
     this.#save({ ...this.#state, issues: this.#state.issues.map((other) => (other === issue ? next : other)) });
   }
 

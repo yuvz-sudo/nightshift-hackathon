@@ -108,13 +108,21 @@ test('killed while verifying: the issue is only verified again', async (t) => {
 
 test('a failed step leaves the run unfinished, and the next start resumes it', async (t) => {
   const { runsDir, ledger } = workspace(t);
-  await assert.rejects(runCrew({ runsDir, agents: fakeAgents({ ledger, failAt: 'fix:ISSUE-2' }) }), /Fake failure/);
+  await assert.rejects(runCrew({ runsDir, agents: fakeAgents({ ledger, failAt: 'report' }) }), /Fake failure/);
   assert.equal(StateStore.load(onlyRun(runsDir))!.state.status, 'running');
 
   await runCrew({ runsDir, agents: fakeAgents({ ledger }) });
   assert.equal(StateStore.load(onlyRun(runsDir))!.state.status, 'completed');
   assert.equal(readLedger(ledger).filter((entry) => entry === 'fix:ISSUE-1').length, 1);
-  assert.equal(readLedger(ledger).filter((entry) => entry === 'recreate:ISSUE-2').length, 1);
+  assert.equal(readLedger(ledger).filter((entry) => entry === 'report').length, 2);
+});
+
+test('a fixer that crashes costs only its own issue', async (t) => {
+  const { runsDir, ledger } = workspace(t);
+  const runDir = await runCrew({ runsDir, agents: fakeAgents({ ledger, failAt: 'fix:ISSUE-2' }) });
+  const { issues } = StateStore.load(runDir)!.state;
+  assert.deepEqual(issues.map((issue) => issue.status), ['accepted', 'rejected', 'accepted']);
+  assert.match(issues[1]!.reason!, /Fake failure at fix:ISSUE-2/);
 });
 
 test('stopped after the last step but before the run is marked completed: the restart only completes it', async (t) => {

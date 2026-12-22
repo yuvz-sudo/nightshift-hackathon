@@ -40,6 +40,8 @@ function parseIssue(raw: unknown, projectKey: string): Issue {
     if (typeof value !== 'string') throw new Error(`SonarQube returned an issue without a valid "${field}".`);
     return value;
   };
+  // The key becomes part of file names and commit messages.
+  if (!/^[\w-]+$/.test(text('key'))) throw new Error('SonarQube returned an issue with an unexpected key.');
   const component = text('component');
   const range = isObject(issue.textRange) ? issue.textRange : {};
   const startLine = range.startLine ?? issue.line;

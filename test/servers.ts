@@ -57,12 +57,14 @@ export interface SonarRequest {
 
 export interface SonarOptions {
   readonly issues?: readonly object[];
+  /** Issues per project key. Any other project is then unknown and gets a 404. */
+  readonly projects?: Readonly<Record<string, readonly object[]>>;
   /** Answers given, in order, before the normal ones: a status, or `drop` to cut the connection. */
   readonly failures?: (number | 'drop')[];
   readonly errorBody?: string;
 }
 
-export async function startSonar(t: TestContext, { issues = [], failures = [], errorBody = '' }: SonarOptions) {
+export async function startSonar(t: TestContext, { issues: allIssues = [], projects, failures = [], errorBody = '' }: SonarOptions) {
   const requests: SonarRequest[] = [];
   // eslint-disable-next-line @typescript-eslint/require-await
   const url = await serve(t, async (request, response) => {
@@ -79,7 +81,12 @@ export async function startSonar(t: TestContext, { issues = [], failures = [], e
       return;
     }
     response.setHeader('content-type', 'application/json');
-    if (pathname === '/api/components/show') {
+    const project = searchParams.get('component') ?? searchParams.get('componentKeys') ?? '';
+    const issues = projects ? (projects[project] ?? []) : allIssues;
+    if (projects && !(project in projects)) {
+      response.statusCode = 404;
+      response.end('{}');
+    } else if (pathname === '/api/components/show') {
       response.end(JSON.stringify({ component: { key: searchParams.get('component'), qualifier: 'TRK' }, ancestors: [] }));
     } else if (pathname === '/api/issues/search') {
       const p = Number(searchParams.get('p'));

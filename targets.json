@@ -1,6 +1,60 @@
 [
   {
     "projectKey": "yuvz-sudo_Paytm-Hackathon",
-    "skipRulePrefixes": ["docker:"]
+    "clonePath": "../targets/Paytm-Hackathon",
+    "defaultBranch": "main",
+    "allowedPaths": ["dukaan-saathi/backend/app/", "dukaan-saathi/frontend/src/"],
+    "skipRulePrefixes": ["docker:"],
+    "install": [
+      { "cwd": "dukaan-saathi/backend", "command": ["uv", "venv", "--python", "3.12", ".venv"] },
+      {
+        "cwd": "dukaan-saathi/backend",
+        "command": ["uv", "pip", "install", "--python", ".venv/bin/python", "-r", "requirements.txt", "pytest-xdist"]
+      },
+      { "cwd": "dukaan-saathi/frontend", "command": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"] }
+    ],
+    "checks": [
+      {
+        "name": "backend tests",
+        "paths": ["dukaan-saathi/backend/app/"],
+        "cwd": "dukaan-saathi/backend",
+        "command": [".venv/bin/python", "-m", "pytest", "-n", "8", "-q", "--junitxml=.nightshift-junit.xml"],
+        "junit": ".nightshift-junit.xml"
+      },
+      {
+        "name": "frontend build",
+        "paths": ["dukaan-saathi/frontend/src/"],
+        "cwd": "dukaan-saathi/frontend",
+        "command": ["npm", "run", "build"]
+      }
+    ]
+  },
+  {
+    "projectKey": "yuvz-sudo_fast-xml-parser",
+    "clonePath": "../targets/fast-xml-parser",
+    "defaultBranch": "master",
+    "allowedPaths": ["src/"],
+    "skipRulePrefixes": [],
+    "install": [{ "command": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"] }],
+    "checks": [
+      { "name": "specs", "command": ["npx", "--no-install", "jasmine", "spec/*spec.js"] },
+      { "name": "typings", "command": ["npx", "--no-install", "tsc", "--noEmit", "spec/typings/typings-test.ts"] }
+    ]
+  },
+  {
+    "projectKey": "yuvz-sudo_validator.js",
+    "clonePath": "../targets/validator.js",
+    "defaultBranch": "master",
+    "allowedPaths": ["src/"],
+    "skipRulePrefixes": [],
+    "install": [{ "command": ["npm", "install", "--ignore-scripts", "--no-package-lock", "--no-audit", "--no-fund"] }],
+    "checks": [
+      { "name": "build", "command": ["npm", "run", "build"] },
+      { "name": "lint", "command": ["npm", "run", "lint"] },
+      {
+        "name": "tests",
+        "command": ["npx", "--no-install", "mocha", "--require", "@babel/register", "--reporter", "dot", "--recursive"]
+      }
+    ]
   }
 ]

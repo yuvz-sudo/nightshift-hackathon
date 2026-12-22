@@ -58,9 +58,13 @@ export function fakeAgents({ ledger, hangAt, failAt, issues = FAKE_ISSUES }: Fak
     },
     fixer: {
       recreateWorktree: (issue) => record(`recreate:${issue.key}`),
-      fix: (issue) => record(`fix:${issue.key}`),
+      async fix(issue) {
+        await record(`fix:${issue.key}`);
+        return { fixed: true };
+      },
     },
     verifier: {
+      prepareTarget: () => Promise.resolve(),
       async verify(issue) {
         await record(`verify:${issue.key}`);
         return { accepted: true };

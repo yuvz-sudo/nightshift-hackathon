@@ -1,36 +1,20 @@
-import {
-  OmegaStructuredOutputError,
-  agent,
-  createOmega,
-  createProviderFromModel,
-  jsonObjectOutput,
-  type OmegaApp,
-} from '@future-agi/omega-core';
+import { OmegaStructuredOutputError, jsonObjectOutput, type OmegaApp } from '@future-agi/omega-core';
 import type { Plan, Planner } from './agents.ts';
 import type { LogEvent } from './events.ts';
+import { createAgentApp, type ModelConfig } from './model.ts';
 import { fetchOpenIssues, type SonarConfig } from './sonar.ts';
 import type { Issue, SkippedIssue } from './state.ts';
+import type { Target } from './targets.ts';
 
-export interface Target {
-  readonly projectKey: string;
-  /** Issues of rules starting with one of these are never queued. */
-  readonly skipRulePrefixes: readonly string[];
-}
-
-export interface PlannerConfig {
+export interface PlannerConfig extends ModelConfig {
   readonly sonar: SonarConfig;
-  readonly targets: readonly Target[];
-  /** An Omega model string such as `ollama:qwen3-coder:latest`: the vendor is what comes before the first colon. */
-  readonly model: string;
+  /** In the order they should be worked on. */
+  readonly targets: readonly Pick<Target, 'projectKey' | 'skipRulePrefixes' | 'allowedPaths'>[];
   readonly maxIssues: number;
-  /** Where Omega reads the vendor's settings from, such as `OLLAMA_HOST`. */
-  readonly env: Record<string, string | undefined>;
 }
 
 /** A local model left issues out of its answer when given 38 at once. */
 const BATCH_SIZE = 20;
-/** Ends an answer that never stops. */
-const MODEL_TIMEOUT_MS = 10 * 60 * 1000;
 
 const SEVERITIES = ['INFO', 'MINOR', 'MAJOR', 'CRITICAL', 'BLOCKER'];
 const TYPES = ['CODE_SMELL', 'BUG'];
@@ -76,11 +60,12 @@ export function compareIssues(a: Issue, b: Issue): number {
 }
 
 /** Skips that no model may overrule. */
-function fixedSkipReason(issue: Issue, target: Target): string | undefined {
+function fixedSkipReason(issue: Issue, target: PlannerConfig['targets'][number]): string | undefined {
   const prefix = target.skipRulePrefixes.find((candidate) => issue.rule.startsWith(candidate));
   if (prefix !== undefined) return `Rules starting with "${prefix}" are skipped for this target.`;
   if (issue.type === 'VULNERABILITY') return 'Security vulnerabilities need a person.';
   if (issue.file === '') return 'The issue is not in a file.';
+  if (!target.allowedPaths.some((path) => issue.file.startsWith(path))) return 'The file is outside the paths the crew may change.';
   return undefined;
 }
 
@@ -98,24 +83,9 @@ function findProblems(decisions: readonly Decision[], issues: readonly Issue[]):
   return problems;
 }
 
-function createPlannerApp(config: PlannerConfig): OmegaApp {
-  const planner = agent({
-    name: 'planner',
-    model: config.model,
-    temperature: 0,
-    instructions: INSTRUCTIONS,
-    output: jsonObjectOutput<{ decisions: Decision[] }>({
-      decisions: [{ key: 'string', action: { type: 'string', enum: ['queue', 'skip'] }, reason: 'string' }],
-    }),
-  });
-  const provider = createProviderFromModel(config.model, {
-    env: config.env,
-    totalTimeoutMs: MODEL_TIMEOUT_MS,
-    // Off by default for Ollama only; the option is refused by some other vendors.
-    ...(config.model.startsWith('ollama:') ? { nativeStructuredOutput: true } : {}),
-  });
-  return createOmega({ agents: [planner], providers: [provider] });
-}
+const OUTPUT = jsonObjectOutput<{ decisions: Decision[] }>({
+  decisions: [{ key: 'string', action: { type: 'string', enum: ['queue', 'skip'] }, reason: 'string' }],
+});
 
 /** Asks the agent twice at most. Returns undefined when neither answer can be used. */
 async function askAgent(app: OmegaApp, issues: readonly Issue[], log: LogEvent): Promise<Decision[] | undefined> {
@@ -143,40 +113,59 @@ async function askAgent(app: OmegaApp, issues: readonly Issue[], log: LogEvent):
   return undefined;
 }
 
+/** Orders the issues of one target. */
+async function planTarget(app: OmegaApp, candidates: readonly Issue[], log: LogEvent): Promise<Plan> {
+  // Sorted first, so an early batch holds safer issues than a later one.
+  const sorted = candidates.toSorted(compareIssues);
+  const queue: Issue[] = [];
+  const skipped: SkippedIssue[] = [];
+  for (let start = 0; start < sorted.length; start += BATCH_SIZE) {
+    const batch = sorted.slice(start, start + BATCH_SIZE);
+    const decisions = await askAgent(app, batch, log);
+    if (!decisions) {
+      log('planner.fallback', { issues: batch.map((issue) => issue.key), order: 'severity, effort, type' });
+      queue.push(...batch);
+      continue;
+    }
+    const byKey = new Map(batch.map((issue) => [issue.key, issue]));
+    for (const { key, action, reason } of decisions) {
+      const issue = byKey.get(key)!;
+      if (action === 'queue') queue.push(issue);
+      else skipped.push({ ...issue, reason: oneLine(reason) });
+    }
+  }
+  return { queue, skipped };
+}
+
 export function createPlanner(config: PlannerConfig): Planner {
-  const app = createPlannerApp(config);
+  const app = createAgentApp('planner', INSTRUCTIONS, OUTPUT, config);
   return {
     async plan(log): Promise<Plan> {
-      const candidates: Issue[] = [];
+      const ordered: Issue[] = [];
       const skipped: SkippedIssue[] = [];
+      const unreadable: string[] = [];
       for (const target of config.targets) {
-        const issues = await fetchOpenIssues(config.sonar, target.projectKey, log);
+        let issues: Issue[];
+        try {
+          issues = await fetchOpenIssues(config.sonar, target.projectKey, log);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          log('target.unreadable', { target: target.projectKey, error: message });
+          unreadable.push(message);
+          continue;
+        }
         log('sonar.issues_read', { target: target.projectKey, found: issues.length });
+        const candidates: Issue[] = [];
         for (const issue of issues) {
           const reason = fixedSkipReason(issue, target);
           if (reason === undefined) candidates.push(issue);
           else skipped.push({ ...issue, reason });
         }
+        const plan = await planTarget(app, candidates, log);
+        ordered.push(...plan.queue);
+        skipped.push(...plan.skipped);
       }
-
-      // Sorted first, so an early batch holds safer issues than a later one.
-      candidates.sort(compareIssues);
-      const ordered: Issue[] = [];
-      for (let start = 0; start < candidates.length; start += BATCH_SIZE) {
-        const batch = candidates.slice(start, start + BATCH_SIZE);
-        const decisions = await askAgent(app, batch, log);
-        if (!decisions) {
-          log('planner.fallback', { issues: batch.map((issue) => issue.key), order: 'severity, effort, type' });
-          ordered.push(...batch);
-          continue;
-        }
-        const byKey = new Map(batch.map((issue) => [issue.key, issue]));
-        for (const { key, action, reason } of decisions) {
-          const issue = byKey.get(key)!;
-          if (action === 'queue') ordered.push(issue);
-          else skipped.push({ ...issue, reason: oneLine(reason) });
-        }
-      }
+      if (unreadable.length === config.targets.length) throw new Error(`No target could be read. ${unreadable.join(' ')}`);
 
       const overCap = ordered.slice(config.maxIssues);
       const reason = `Over the limit of ${config.maxIssues} issues for one run.`;

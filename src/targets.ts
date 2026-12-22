@@ -1,0 +1,82 @@
+import { isAbsolute, normalize } from 'node:path';
+
+export interface InstallStep {
+  readonly command: readonly string[];
+  /** Folder inside the repository. Defaults to its root. */
+  readonly cwd?: string;
+}
+
+export interface Check extends InstallStep {
+  readonly name: string;
+  /** The check only says something about files under these paths. Defaults to all allowed paths. */
+  readonly paths?: readonly string[];
+  /** A JUnit report the command writes, relative to `cwd`. Tests are then compared one by one. */
+  readonly junit?: string;
+}
+
+export interface Target {
+  readonly projectKey: string;
+  /** The user's clone. Relative paths start at this repository. */
+  readonly clonePath: string;
+  readonly defaultBranch: string;
+  /** Folders the crew may change, each ending in `/`. Issues elsewhere are never queued. */
+  readonly allowedPaths: readonly string[];
+  /** Issues of rules starting with one of these are never queued. */
+  readonly skipRulePrefixes: readonly string[];
+  readonly install: readonly InstallStep[];
+  readonly checks: readonly Check[];
+}
+
+/** The target cannot be worked on. The crew skips it and goes on with the next one. */
+export class TargetUnusableError extends Error {}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
+const isTextList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText);
+const isInside = (path: unknown): path is string => isText(path) && !isAbsolute(path) && !normalize(path).startsWith('..');
+const isFolderList = (value: unknown): value is string[] =>
+  isTextList(value) && value.length > 0 && value.every((path) => isInside(path) && path.endsWith('/') && normalize(path) === path);
+
+function isStep(value: unknown): boolean {
+  return isObject(value) && isTextList(value.command) && value.command.length > 0 && (value.cwd === undefined || isInside(value.cwd));
+}
+
+function isCheck(value: unknown): boolean {
+  return (
+    isStep(value) && isObject(value) && isText(value.name) &&
+    (value.paths === undefined || isFolderList(value.paths)) &&
+    (value.junit === undefined || isInside(value.junit))
+  );
+}
+
+function problemWith(target: unknown): string | undefined {
+  if (!isObject(target)) return 'each target must be an object';
+  if (!isText(target.projectKey)) return 'each target needs a "projectKey"';
+  const rules: readonly (readonly [string, boolean])[] = [
+    ['clonePath', isText(target.clonePath)],
+    ['defaultBranch', isText(target.defaultBranch)],
+    ['allowedPaths', isFolderList(target.allowedPaths)],
+    ['skipRulePrefixes', isTextList(target.skipRulePrefixes)],
+    ['install', Array.isArray(target.install) && target.install.every(isStep)],
+    ['checks', Array.isArray(target.checks) && target.checks.length > 0 && target.checks.every(isCheck)],
+  ];
+  const wrong = rules.find(([, valid]) => !valid);
+  return wrong && `${target.projectKey} has no valid "${wrong[0]}"`;
+}
+
+export function parseTargets(json: string): Target[] {
+  const value: unknown = JSON.parse(json);
+  if (!Array.isArray(value) || value.length === 0) throw new Error('targets.json must list targets.');
+  for (const target of value) {
+    const problem = problemWith(target);
+    if (problem) throw new Error(`targets.json: ${problem}.`);
+  }
+  const targets = value as Target[];
+  if (new Set(targets.map((target) => target.projectKey)).size !== targets.length) {
+    throw new Error('targets.json lists a project twice.');
+  }
+  return targets;
+}

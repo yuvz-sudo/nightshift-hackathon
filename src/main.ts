@@ -1,12 +1,44 @@
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { unimplementedAgents } from './agents.ts';
-import { plannerConfig } from './config.ts';
+import { missingReporter } from './agents.ts';
+import { fixerConfig, knownSecrets, loadTargets, plannerConfig } from './config.ts';
 import { runCrew } from './crew.ts';
+import { createFixer } from './fixer.ts';
 import { createPlanner } from './planner.ts';
+import { createVerifier } from './verifier.ts';
+import { Workspace } from './workspace.ts';
+
+/** Without Tirion every issue would be rejected, so the run does not start. */
+function requireTirion(): void {
+  try {
+    execFileSync('tirion', ['--version'], { stdio: 'ignore' });
+  } catch (error) {
+    throw new Error('Tirion cannot be started. Check that `tirion --version` works.', { cause: error });
+  }
+}
+
+const runsDir = join(import.meta.dirname, '..', 'runs');
+// Omega encrypts its session store with a key it keeps here. By default that would be the user's home folder.
+process.env.OMEGA_HOME ??= join(runsDir, '.omega');
 
 try {
-  const agents = { ...unimplementedAgents, planner: createPlanner(plannerConfig()) };
-  const runDir = await runCrew({ runsDir: join(import.meta.dirname, '..', 'runs'), agents });
+  const planning = plannerConfig();
+  const fixing = fixerConfig();
+  // All of them, because a resumed run can hold targets that CREW_TARGETS leaves out now.
+  const targets = loadTargets();
+  requireTirion();
+  const runDir = await runCrew({
+    runsDir,
+    agents: (dir) => {
+      const workspace = new Workspace(dir, targets);
+      return {
+        planner: createPlanner(planning),
+        fixer: createFixer(workspace, fixing),
+        verifier: createVerifier(workspace, { model: planning.model, env: planning.env, knownSecrets: knownSecrets() }),
+        reporter: missingReporter,
+      };
+    },
+  });
   console.log(`Run completed: ${runDir}`);
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
