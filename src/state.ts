@@ -5,7 +5,21 @@ export type IssueStatus = 'queued' | 'fixing' | 'verifying' | 'accepted' | 'reje
 
 export interface Issue {
   readonly key: string;
-  readonly summary: string;
+  /** The SonarQube project key of the target this issue belongs to. */
+  readonly target: string;
+  readonly rule: string;
+  readonly message: string;
+  /** Path inside the target repository. Empty when the issue is on the project itself. */
+  readonly file: string;
+  readonly startLine?: number;
+  readonly endLine?: number;
+  readonly severity: string;
+  readonly type: string;
+  readonly effortMinutes?: number;
+}
+
+export interface SkippedIssue extends Issue {
+  readonly reason: string;
 }
 
 export interface IssueRecord extends Issue {
@@ -18,6 +32,7 @@ export interface RunState {
   planned: boolean;
   restarts: number;
   issues: IssueRecord[];
+  skipped: SkippedIssue[];
 }
 
 const MOVES: Record<IssueStatus, readonly IssueStatus[]> = {
@@ -80,6 +95,7 @@ export class StateStore {
       planned: false,
       restarts: 0,
       issues: [],
+      skipped: [],
     });
     store.#save(store.#state);
     return store;
@@ -94,15 +110,17 @@ export class StateStore {
     return this.#state;
   }
 
-  setQueue(issues: readonly Issue[]): void {
+  setQueue(issues: readonly Issue[], skipped: readonly SkippedIssue[] = []): void {
     if (this.#state.planned) throw new Error('The queue is already planned.');
-    if (new Set(issues.map((issue) => issue.key)).size !== issues.length) {
+    const all = [...issues, ...skipped];
+    if (new Set(all.map((issue) => issue.key)).size !== all.length) {
       throw new Error('The queue has duplicate issue keys.');
     }
     this.#save({
       ...this.#state,
       planned: true,
-      issues: issues.map(({ key, summary }) => ({ key, summary, status: 'queued' })),
+      issues: issues.map((issue) => ({ ...issue, status: 'queued' })),
+      skipped: [...skipped],
     });
   }
 

@@ -29,6 +29,50 @@ Nothing reaches the target repository's main branch without a person.
    failures, waits, restarts and a heartbeat every 5 minutes. Never edit it by hand.
 8. **No secrets** in the repo, logs or reports.
 
+## Target repositories
+
+The crew takes a list of targets. Each has a SonarQube project key, a clone path and its own check
+commands. Clones live outside this repo in `../targets/<repo name>`. Work through them in this order.
+
+**Target 1:** `yuvz-sudo/Paytm-Hackathon` (chosen Dec 22), SonarQube key `yuvz-sudo_Paytm-Hackathon`,
+organization `yuvz-sudo`. SonarQube reported 42 open issues on Dec 22: 32 frontend, 6 backend, 4 Docker.
+Python/FastAPI backend with pytest tests in `dukaan-saathi/backend`, React/TypeScript frontend
+without tests in `dukaan-saathi/frontend`.
+
+- Work in a separate clone, on branches only. Render may deploy from `main`, so never push to it.
+- Backend fixes are checked with pytest. Frontend fixes are checked with `npm run build`, which
+  includes the type check, plus SonarQube. The report must say that no frontend tests exist.
+- Skip Docker issues: nothing here can prove those fixes work.
+- The backend suite has 218 tests and took 14 minutes in one process with coverage on. Run it in
+  parallel without coverage: `pytest -n 8` (needs `pytest-xdist`) took 53 seconds on this Mac with
+  the same results.
+- Before the first fix, run the checks on untouched code and save the result as the baseline. Reject
+  a fix when it breaks a test that passed in the baseline. Report baseline failures separately.
+- Known baseline failures: 4 news tests in `tests/test_advisor.py`. `app/services/news.py` compares
+  article dates with the real clock, not `clock.now()`, so its November test data is now too old.
+
+**Target 2:** `yuvz-sudo/fast-xml-parser`, a fork. Only fix issues in `src/`; `lib/` is generated.
+
+- Install: `npm ci --ignore-scripts`.
+- Check: `npx --no-install jasmine "spec/*spec.js"` and
+  `npx --no-install tsc --noEmit spec/typings/typings-test.ts`.
+- Baseline on Dec 22: 343 specs, 0 failures, 2 disabled specs, about 3 seconds.
+
+**Target 3:** `yuvz-sudo/validator.js`, a fork. Only fix issues in `src/`; everything the build
+writes is generated and ignored by git.
+
+- Install: `npm install --ignore-scripts --no-package-lock`.
+- Check: `npm run build`, `npm run lint` and
+  `npx --no-install mocha --require @babel/register --reporter dot --recursive`.
+- Baseline on Dec 22: 323 passing, about 5 seconds for all three.
+- Most issues are one simple rule (S7773), so this target comes last.
+
+**All targets**
+
+- The default branch is `main` for target 1 and `master` for the forks. Never push to either.
+- Push only to `yuvz-sudo` repositories, never to the original projects, and never open pull
+  requests on them.
+
 ## Building blocks
 
 - Omega workflow checkpoints: cookbook 39 (`AgentWorkflowRunner`, `onEvent`, `resume`).

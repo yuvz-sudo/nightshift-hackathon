@@ -3,7 +3,22 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import type { Agents } from '../src/agents.ts';
 import type { Issue } from '../src/state.ts';
 
-export const FAKE_ISSUES = ['ISSUE-1', 'ISSUE-2', 'ISSUE-3'].map((key) => ({ key, summary: `Fake ${key}` }));
+export function fakeIssue(key: string): Issue {
+  return {
+    key,
+    target: 'fake_project',
+    rule: 'typescript:S1',
+    message: `Fake ${key}`,
+    file: 'src/fake.ts',
+    startLine: 1,
+    endLine: 1,
+    severity: 'MINOR',
+    type: 'CODE_SMELL',
+    effortMinutes: 5,
+  };
+}
+
+export const FAKE_ISSUES = ['ISSUE-1', 'ISSUE-2', 'ISSUE-3'].map(fakeIssue);
 
 /** Every fake call is appended to the ledger, which survives a SIGKILL. */
 export function readLedger(path: string): string[] {
@@ -38,7 +53,7 @@ export function fakeAgents({ ledger, hangAt, failAt, issues = FAKE_ISSUES }: Fak
     planner: {
       async plan() {
         await record('plan');
-        return issues;
+        return { queue: issues, skipped: [] };
       },
     },
     fixer: {

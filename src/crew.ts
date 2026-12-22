@@ -19,7 +19,7 @@ const STEPS = ['planner', 'fixer', 'verifier', 'reporter'] as const;
 type Step = (typeof STEPS)[number];
 
 /** Omega's ceiling for loop passes, so also the most issues one run can hold. */
-const MAX_ISSUES = 1000;
+export const MAX_ISSUES = 1000;
 
 /** Planner and reporter once, fixer and verifier once per issue. Omega's default of 64 stops at 31 issues. */
 const MAX_SUPERSTEPS = 2 + 2 * MAX_ISSUES;
@@ -54,10 +54,16 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog): Record<St
   return {
     async planner() {
       if (!store.state.planned) {
-        const issues = await agents.planner.plan();
-        if (issues.length > MAX_ISSUES) throw new Error(`The planner queued more than ${MAX_ISSUES} issues.`);
-        store.setQueue(issues);
-        log.write('queue.planned', { issues: issues.map((issue) => issue.key) });
+        const { queue, skipped } = await agents.planner.plan((event, details) => log.write(event, details));
+        if (queue.length > MAX_ISSUES) throw new Error(`The planner queued more than ${MAX_ISSUES} issues.`);
+        store.setQueue(queue, skipped);
+        log.write('queue.planned', {
+          found: queue.length + skipped.length,
+          queued: queue.length,
+          skipped: skipped.length,
+          issues: queue.map((issue) => issue.key),
+          skippedIssues: skipped.map(({ key, reason }) => ({ issue: key, reason })),
+        });
       }
       return { remaining: remaining() };
     },

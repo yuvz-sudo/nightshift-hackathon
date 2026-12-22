@@ -1,8 +1,15 @@
-import type { Issue, IssueRecord, RunState } from './state.ts';
+import type { LogEvent } from './events.ts';
+import type { Issue, IssueRecord, RunState, SkippedIssue } from './state.ts';
+
+export interface Plan {
+  /** In the order they should be fixed. */
+  readonly queue: readonly Issue[];
+  readonly skipped: readonly SkippedIssue[];
+}
 
 export interface Planner {
-  /** The ordered queue for a new run. */
-  plan(): Promise<readonly Issue[]>;
+  /** The plan for a new run. `log` records waits, retries and fallbacks. */
+  plan(log: LogEvent): Promise<Plan>;
 }
 
 export interface Fixer {
@@ -37,9 +44,8 @@ function notImplemented(agent: string, milestone: number): () => Promise<never> 
   return () => Promise.reject(new Error(`The ${agent} is not implemented until milestone ${milestone}.`));
 }
 
-/** What `npm start` runs until the real agents exist. */
-export const unimplementedAgents: Agents = {
-  planner: { plan: notImplemented('planner', 2) },
+/** What `npm start` runs after the planner until the real agents exist. */
+export const unimplementedAgents: Omit<Agents, 'planner'> = {
   fixer: { recreateWorktree: notImplemented('fixer', 3), fix: notImplemented('fixer', 3) },
   verifier: { verify: notImplemented('verifier', 3) },
   reporter: { report: notImplemented('reporter', 4) },

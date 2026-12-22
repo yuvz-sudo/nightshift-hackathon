@@ -1,0 +1,6 @@
+[
+  {
+    "projectKey": "yuvz-sudo_Paytm-Hackathon",
+    "skipRulePrefixes": ["docker:"]
+  }
+]

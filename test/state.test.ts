@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { EventLog } from '../src/events.ts';
 import { acquireLock } from '../src/lock.ts';
 import { StateStore } from '../src/state.ts';
+import { fakeIssue } from './fakes.ts';
 
 function directory(t: TestContext): string {
   const path = mkdtempSync(join(tmpdir(), 'nightshift-'));
@@ -14,7 +15,7 @@ function directory(t: TestContext): string {
   return path;
 }
 
-const issue = { key: 'ISSUE-1', summary: 'Fake' };
+const issue = fakeIssue('ISSUE-1');
 
 test('every move is on disk as soon as it is made', (t) => {
   const dir = directory(t);
@@ -39,6 +40,7 @@ test('illegal moves and a second plan are refused', (t) => {
 test('duplicate issue keys are refused', (t) => {
   const store = StateStore.create(directory(t));
   assert.throws(() => store.setQueue([issue, issue]), /duplicate/);
+  assert.throws(() => store.setQueue([issue], [{ ...issue, reason: 'risky' }]), /duplicate/);
   assert.equal(store.state.planned, false);
 });
 

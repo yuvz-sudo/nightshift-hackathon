@@ -9,7 +9,8 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "start": "node src/main.ts",
+    "start": "node --env-file-if-exists=.env src/main.ts",
+    "plan": "node --env-file-if-exists=.env src/plan.ts",
     "test": "node --test \"test/**/*.test.ts\"",
     "lint": "tsc --noEmit && eslint ."
   },

@@ -8,7 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runCrew } from '../src/crew.ts';
 import { StateStore, writeJsonAtomic } from '../src/state.ts';
-import { fakeAgents, readLedger } from './fakes.ts';
+import { fakeAgents, fakeIssue, readLedger } from './fakes.ts';
 
 function workspace(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'nightshift-'));
@@ -132,7 +132,7 @@ test('stopped after the last step but before the run is marked completed: the re
 for (const count of [0, 40]) {
   test(`a queue of ${count} issues runs to the end`, async (t) => {
     const { runsDir, ledger } = workspace(t);
-    const issues = Array.from({ length: count }, (_, index) => ({ key: `ISSUE-${index}`, summary: 'Fake' }));
+    const issues = Array.from({ length: count }, (_, index) => fakeIssue(`ISSUE-${index}`));
     await runCrew({ runsDir, agents: fakeAgents({ ledger, issues }) });
     assert.deepEqual(readLedger(ledger), [
       'plan',

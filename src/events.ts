@@ -1,5 +1,7 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 
+export type LogEvent = (event: string, details?: Record<string, unknown>) => void;
+
 export const HEARTBEAT_MS = 5 * 60 * 1000;
 
 /** Append-only JSON lines. Existing bytes are never rewritten. */
