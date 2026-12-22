@@ -1,0 +1,14 @@
+diff --git a/app/fees.py b/app/fees.py
+index 27bc1c6..a939a5f 100644
+--- a/app/fees.py
++++ b/app/fees.py
+@@ -1,8 +1,5 @@
+ def delivery_fee(weight, express):
+     """Fee in rupees for one parcel."""
+     base = 40 if weight <= 1 else 40 + (weight - 1) * 15
+-    if express:
+-        fee = round(base * 1.18, 2)
+-    else:
+-        fee = round(base * 1.18, 2)
++    fee = round(base * 1.18, 2)
+     return fee

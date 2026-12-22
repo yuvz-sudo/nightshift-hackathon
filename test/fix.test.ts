@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runCommand } from '../src/commands.ts';
+import { reviewerModel } from '../src/config.ts';
 import { runCrew } from '../src/crew.ts';
 import { findViolation, parseJunit } from '../src/evidence.ts';
 import type { FixerConfig } from '../src/fixer.ts';
@@ -26,6 +27,7 @@ after(() => rmSync(omegaHome, { recursive: true, force: true }));
 
 // Fails when an issue was "fixed" to `broken`. Hangs when the test asks for it.
 const CHECK = `import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import './src/a.js';
 const control = process.argv[2];
 const source = readFileSync('src/a.js', 'utf8');
 if (source.includes('good') && existsSync(control + '/hang-check')) {
@@ -78,9 +80,10 @@ async function scenario(t: TestContext, options: Scenario = {}) {
   // A hook of the target must never run.
   writeFileSync(join(repo, '.git', 'hooks', 'post-commit'), `#!/bin/sh\ntouch ${control}/hook-ran\n`, { mode: 0o755 });
 
-  const model = await startModel(t, (input: ModelInput, call: number) =>
-    options.review?.((input as unknown as { diff: string }).diff, call) ?? { decision: 'approve', reason: 'It resolves the issue.' },
-  );
+  const model = await startModel(t, (input: ModelInput, call: number) => {
+    const answer = options.review?.((input as unknown as { diff: string }).diff, call) ?? { decision: 'approve', reason: 'It resolves the issue.' };
+    return typeof answer === 'object' ? { oldBehaviour: 'Old.', newBehaviour: 'New.', comparison: 'Same.', ...answer } : answer;
+  });
   const target: Target = {
     projectKey: 'one',
     clonePath: repo,
@@ -88,7 +91,7 @@ async function scenario(t: TestContext, options: Scenario = {}) {
     allowedPaths: ['src/'],
     skipRulePrefixes: [],
     install: [],
-    checks: [{ name: 'check', command: ['node', 'check.mjs', control] }],
+    checks: [{ name: 'check', command: ['node', 'check.mjs', control], coverage: { tool: 'v8' } }],
   };
   const setup: ChildSetup = {
     control,
@@ -139,6 +142,7 @@ test('accepted fixes become one commit each on the integration branch, and the c
   assert.equal(git(repo, 'rev-parse', branch), state.issues[1]!.commit);
   assert.match(git(repo, 'log', '-1', '--format=%B', branch), /typescript:S1[\s\S]*not confirmed by SonarQube[\s\S]*Nightshift-Issue: ISSUE-2/);
   assert.equal(state.issues[0]!.sonarqube, 'not confirmed by SonarQube');
+  assert.equal(state.issues[0]!.evidence, 'the tests run every changed place');
 
   assert.equal(git(repo, 'rev-parse', 'main'), head);
   assert.equal(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
@@ -277,6 +281,89 @@ test('a reviewer without a usable answer accepts nothing', async (t) => {
   assert.equal(model.calls.length, 4, 'two answers for each of two attempts');
 });
 
+test('the reviewer gets the whole file from before the change, and must explain itself', async (t) => {
+  const { run, model } = await scenario(t, { review: (_, call) => (call === 1 ? { decision: 'approve', reason: 'Fine.', comparison: ' ' } : undefined) });
+  const { statuses, events } = await run();
+  assert.deepEqual(statuses, ['accepted']);
+  assert.equal(model.calls.length, 2, 'an answer without a comparison is not used');
+  const input = model.calls[0]!.input as unknown as { filesBefore: object[] };
+  assert.deepEqual(input.filesBefore, [{ path: 'src/a.js', text: SOURCE }]);
+  assert.equal(events.find((event) => event.event === 'review.finished')!.comparison, 'Same.');
+});
+
+test('the reviewer can have its own model', () => {
+  assert.equal(reviewerModel({ CREW_MODEL: 'ollama:a' }), 'ollama:a');
+  assert.equal(reviewerModel({ CREW_MODEL: 'ollama:a', CREW_REVIEWER_MODEL: 'openai:b' }), 'openai:b');
+  assert.throws(() => reviewerModel({ CREW_MODEL: 'ollama:a', CREW_REVIEWER_MODEL: 'b' }), /CREW_REVIEWER_MODEL/);
+});
+
+// --- Not covered by tests
+
+const reviewCase = (name: string) => readFileSync(join(import.meta.dirname, '..', 'review-cases', name), 'utf8');
+
+test('the wrong fix that was once accepted is rejected, without a retry or a review', async (t) => {
+  const tagPath = reviewCase('tagpath-index-step.before.txt');
+  const step = '        i++;\n        for (; i <';
+  const line = tagPath.slice(0, tagPath.indexOf(step)).split('\n').length;
+  const { run, launches, model } = await scenario(t, {
+    files: { 'src/TagPath.js': tagPath },
+    issues: [{ ...numberedIssue(1), rule: 'javascript:S2310', file: 'src/TagPath.js', startLine: line, endLine: line }],
+    script: { 1: [{ from: step, to: '        for (; i <' }] },
+  });
+  const { state, statuses, commits } = await run();
+  assert.deepEqual(statuses, ['rejected']);
+  assert.match(state.issues[0]!.reason!, /^not covered by tests: src\/TagPath\.js line 19$/);
+  assert.equal(launches().length, 1);
+  assert.equal(model.calls.length, 0);
+  assert.equal(commits.length, 0);
+});
+
+const UNTESTED = `export function neverCalled(value) {
+  if (isNaN(value)) return 0;
+  return parseInt(value, 10);
+}
+`;
+const untestedIssue = (n: number, line: number): Issue => ({ ...numberedIssue(n), rule: 'javascript:S7773', file: 'src/a.js', startLine: line, endLine: line });
+
+test('in code no test runs, only the mechanical change is accepted, and it is not called tested', async (t) => {
+  const { run, repo } = await scenario(t, {
+    files: { 'src/a.js': SOURCE + UNTESTED },
+    issues: [untestedIssue(1, 5), untestedIssue(2, 6), untestedIssue(3, 6)],
+    script: {
+      1: [{ from: 'isNaN(value)', to: 'Number.isNaN(value)' }, { from: 'isNaN(value)', to: 'Number.isNaN(value)' }],
+      2: [{ from: 'parseInt(value, 10)', to: 'Number.parseInt(value, 8)' }, { from: 'parseInt(value', to: 'Number.parseInt(value' }],
+      3: ['nothing'],
+    },
+  });
+  const { state, statuses, branch } = await run();
+  assert.deepEqual(statuses, ['rejected', 'accepted', 'rejected']);
+  assert.match(state.issues[0]!.reason!, /^not covered by tests: src\/a\.js line 5\. /);
+  assert.equal(state.issues[1]!.attempts, 2, 'the lookalike was sent back');
+  assert.equal(state.issues[1]!.evidence, 'accepted as mechanical, not covered by tests');
+  assert.match(git(repo, 'log', '-1', '--format=%B', branch), /Nightshift-Evidence: accepted as mechanical, not covered by tests/);
+});
+
+test('after a fix that moves lines, coverage still fits the code being changed', async (t) => {
+  const { run } = await scenario(t, {
+    files: { 'src/a.js': SOURCE + UNTESTED },
+    issues: [numberedIssue(1), { ...untestedIssue(2, 6), rule: 'javascript:S1' }, numberedIssue(3)],
+    script: {
+      1: [{ from: "export const value1 = 'bad 1';", to: "export const value1 =\n  // Moves everything below.\n  // By three lines.\n  'good 1';" }],
+      2: [{ from: 'return parseInt(value, 10)', to: 'return +value' }],
+    },
+  });
+  const { statuses, state } = await run();
+  assert.deepEqual(statuses, ['accepted', 'rejected', 'accepted']);
+  assert.match(state.issues[1]!.reason!, /line 9$/);
+});
+
+test('the fixer is told which type a button must get', async (t) => {
+  const { run, launches } = await scenario(t, { issues: [{ ...numberedIssue(1), rule: 'typescript:S9011' }, numberedIssue(2)] });
+  await run();
+  assert.match(launches()[0]!.prompt, /add type="submit"/);
+  assert.doesNotMatch(launches()[1]!.prompt, /type="submit"/);
+});
+
 // --- Targets
 
 test('a target without a working baseline is skipped and the next one is worked on', async (t) => {
@@ -300,6 +387,7 @@ test('a target with its own Tirion settings is skipped', async (t) => {
 
 test('with a JUnit report, only tests that passed on untouched code count', async (t) => {
   const report = `import { readFileSync, writeFileSync } from 'node:fs';
+import './src/a.js';
 const broken = readFileSync('src/a.js', 'utf8').includes('broken');
 const failure = '<failure message="no"/>';
 writeFileSync('report.xml', '<testsuite><testcase classname="a" name="old">' + failure + '</testcase>' +
@@ -310,7 +398,7 @@ process.exitCode = 1;
     issues: [numberedIssue(1), numberedIssue(2)],
     script: { 2: ['break', 'break'] },
     files: { 'report.mjs': report },
-    targets: (target) => [{ ...target, checks: [{ name: 'tests', command: ['node', 'report.mjs'], junit: 'report.xml' }] }],
+    targets: (target) => [{ ...target, checks: [{ name: 'tests', command: ['node', 'report.mjs'], junit: 'report.xml', coverage: { tool: 'v8' } }] }],
   });
   const { state, statuses } = await run();
   assert.deepEqual(statuses, ['accepted', 'rejected']);
@@ -373,6 +461,7 @@ test('killed between the commit and the saved state: the commit is found, not re
   assert.equal(atKill.statuses[0], 'verifying');
   assert.equal(atKill.commits.length, 1);
   assert.equal(after.events.filter((event) => event.event === 'issue.commit_found').length, 1);
+  assert.equal(after.state.issues[0]!.evidence, 'the tests run every changed place', 'the evidence is read back from the commit');
   assert.equal(launches().length, 2);
 });
 

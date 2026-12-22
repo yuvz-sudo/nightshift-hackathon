@@ -6,12 +6,20 @@ export interface InstallStep {
   readonly cwd?: string;
 }
 
+/**
+ * How to see which lines a check runs. `v8` is built into Node and reaches every Node process of the
+ * check. `coverage.py` needs a command that writes its JSON report, relative to `cwd`.
+ */
+export type CoverageSource = { readonly tool: 'v8' } | { readonly tool: 'coverage.py'; readonly report: string };
+
 export interface Check extends InstallStep {
   readonly name: string;
   /** The check only says something about files under these paths. Defaults to all allowed paths. */
   readonly paths?: readonly string[];
   /** A JUnit report the command writes, relative to `cwd`. Tests are then compared one by one. */
   readonly junit?: string;
+  /** Without it, the check proves nothing about the lines a fix changes. */
+  readonly coverage?: CoverageSource;
 }
 
 export interface Target {
@@ -44,11 +52,15 @@ function isStep(value: unknown): boolean {
   return isObject(value) && isTextList(value.command) && value.command.length > 0 && (value.cwd === undefined || isInside(value.cwd));
 }
 
+const isCoverage = (value: unknown): boolean =>
+  isObject(value) && (value.tool === 'v8' || (value.tool === 'coverage.py' && isInside(value.report)));
+
 function isCheck(value: unknown): boolean {
   return (
     isStep(value) && isObject(value) && isText(value.name) &&
     (value.paths === undefined || isFolderList(value.paths)) &&
-    (value.junit === undefined || isInside(value.junit))
+    (value.junit === undefined || isInside(value.junit)) &&
+    (value.coverage === undefined || isCoverage(value.coverage))
   );
 }
 

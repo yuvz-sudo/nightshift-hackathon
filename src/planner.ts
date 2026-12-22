@@ -63,6 +63,8 @@ export function compareIssues(a: Issue, b: Issue): number {
 function fixedSkipReason(issue: Issue, target: PlannerConfig['targets'][number]): string | undefined {
   const prefix = target.skipRulePrefixes.find((candidate) => issue.rule.startsWith(candidate));
   if (prefix !== undefined) return `Rules starting with "${prefix}" are skipped for this target.`;
+  // Changing a loop's index inside the loop is often how a parser skips input. A fix that removed one was accepted once.
+  if (/:S2310$/.test(issue.rule)) return 'Rule S2310 needs a person: a changed loop counter is often deliberate.';
   if (issue.type === 'VULNERABILITY') return 'Security vulnerabilities need a person.';
   if (issue.file === '') return 'The issue is not in a file.';
   if (!target.allowedPaths.some((path) => issue.file.startsWith(path))) return 'The file is outside the paths the crew may change.';
@@ -140,7 +142,7 @@ async function planTarget(app: OmegaApp, candidates: readonly Issue[], log: LogE
 export function createPlanner(config: PlannerConfig): Planner {
   const app = createAgentApp('planner', INSTRUCTIONS, OUTPUT, config);
   return {
-    async plan(log): Promise<Plan> {
+    async plan(log, { seen, queued } = { seen: new Set(), queued: 0 }): Promise<Plan> {
       const ordered: Issue[] = [];
       const skipped: SkippedIssue[] = [];
       const unreadable: string[] = [];
@@ -154,9 +156,10 @@ export function createPlanner(config: PlannerConfig): Planner {
           unreadable.push(message);
           continue;
         }
-        log('sonar.issues_read', { target: target.projectKey, found: issues.length });
+        const unseen = issues.filter((issue) => !seen.has(issue.key));
+        log('sonar.issues_read', { target: target.projectKey, found: issues.length, new: unseen.length });
         const candidates: Issue[] = [];
-        for (const issue of issues) {
+        for (const issue of unseen) {
           const reason = fixedSkipReason(issue, target);
           if (reason === undefined) candidates.push(issue);
           else skipped.push({ ...issue, reason });
@@ -167,10 +170,11 @@ export function createPlanner(config: PlannerConfig): Planner {
       }
       if (unreadable.length === config.targets.length) throw new Error(`No target could be read. ${unreadable.join(' ')}`);
 
-      const overCap = ordered.slice(config.maxIssues);
+      const room = Math.max(0, config.maxIssues - queued);
+      const overCap = ordered.slice(room);
       const reason = `Over the limit of ${config.maxIssues} issues for one run.`;
       return {
-        queue: ordered.slice(0, config.maxIssues),
+        queue: ordered.slice(0, room),
         skipped: [...skipped, ...overCap.map((issue) => ({ ...issue, reason }))],
       };
     },

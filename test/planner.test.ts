@@ -157,11 +157,13 @@ test('vulnerabilities and the rules a target excludes never reach the agent', as
     rawIssue('D', { rule: 'docker:S6471' }),
     rawIssue('P', { component: PROJECT }),
     rawIssue('G', { component: `${PROJECT}:lib/generated.js` }),
+    rawIssue('L', { rule: 'javascript:S2310' }),
   ];
   const { plan, calls } = await planner(t, issues, queueAll);
   const { queue, skipped } = await plan();
   assert.deepEqual(keys(queue), ['A']);
-  assert.deepEqual(keys(skipped), ['V', 'D', 'P', 'G']);
+  assert.deepEqual(keys(skipped), ['V', 'D', 'P', 'G', 'L']);
+  assert.match(skipped.at(-1)!.reason, /S2310 needs a person/);
   assert.deepEqual(keys(calls[0]!.input.issues), ['A']);
 });
 
@@ -224,6 +226,17 @@ test('issues over the cap are skipped with that reason', async (t) => {
     ['B', 'Over the limit of 1 issues for one run.'],
     ['C', 'Over the limit of 1 issues for one run.'],
   ]);
+});
+
+test('a later scan plans only new issues, within what is left of the cap', async (t) => {
+  const { url } = await startSonar(t, { issues: ['A', 'B', 'C'].map((key) => rawIssue(key)) });
+  const model = await startModel(t, queueAll);
+  const planner = createPlanner({
+    sonar: { url, organization: 'acme' }, targets: [{ projectKey: PROJECT, skipRulePrefixes: [], allowedPaths: ['web/src/'] }],
+    model: 'ollama:test-model', maxIssues: 2, env: { OLLAMA_HOST: model.url },
+  });
+  const { queue, skipped } = await planner.plan(recorder().log, { seen: new Set(['A']), queued: 1 });
+  assert.deepEqual([keys(queue), keys(skipped)], [['B'], ['C']]);
 });
 
 function twoTargets(url: string, modelUrl: string): PlannerConfig {

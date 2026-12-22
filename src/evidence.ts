@@ -1,4 +1,5 @@
 // What the code itself can prove about a diff, before any model sees it.
+import type { ChangedPlace } from './coverage.ts';
 import type { ChangedFile } from './git.ts';
 import { looksLikeSecret } from './secrets.ts';
 
@@ -39,6 +40,49 @@ export function changedLines(patch: string): { added: string[]; removed: string[
     else if (inHunk && line.startsWith('-')) removed.push(line.slice(1));
   }
   return { added, removed };
+}
+
+/**
+ * The groups of neighbouring changed lines in a diff, with their line numbers. A path that git had to
+ * quote keeps its quotes, matches no file, and so never counts as covered.
+ */
+export function changedPlaces(patch: string): ChangedPlace[] {
+  const places: ChangedPlace[] = [];
+  let path = '';
+  let inHunk = false;
+  let before = 0;
+  let after = 0;
+  let removed: number[] = [];
+  let added: number[] = [];
+  const finish = () => {
+    if (removed.length + added.length > 0) places.push({ path, removed, added, above: [before - removed.length - 1, after - added.length - 1] });
+    removed = [];
+    added = [];
+  };
+  for (const line of patch.split('\n')) {
+    const hunk = /^@@ -(\d+)(,0)?(?:,\d+)? \+(\d+)(,0)?(?:,\d+)? @@/.exec(line);
+    if (line.startsWith('diff --git ')) {
+      finish();
+      inHunk = false;
+    } else if (hunk) {
+      finish();
+      inHunk = true;
+      // An empty side names the line before it.
+      before = Number(hunk[1]) + (hunk[2] ? 1 : 0);
+      after = Number(hunk[3]) + (hunk[4] ? 1 : 0);
+    } else if (!inHunk) {
+      const file = /^(?:--- a|\+\+\+ b)\/(.*?)\t?$/.exec(line);
+      if (file) path = file[1]!;
+    } else if (line.startsWith('-')) removed.push(before++);
+    else if (line.startsWith('+')) added.push(after++);
+    else if (line.startsWith(' ')) {
+      finish();
+      before++;
+      after++;
+    }
+  }
+  finish();
+  return places;
 }
 
 /** Why the diff cannot be accepted, or undefined when nothing speaks against it. */

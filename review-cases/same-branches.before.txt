@@ -1,0 +1,8 @@
+def delivery_fee(weight, express):
+    """Fee in rupees for one parcel."""
+    base = 40 if weight <= 1 else 40 + (weight - 1) * 15
+    if express:
+        fee = round(base * 1.18, 2)
+    else:
+        fee = round(base * 1.18, 2)
+    return fee

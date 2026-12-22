@@ -36,6 +36,8 @@ export interface IssueRecord extends Issue {
   commit?: string;
   /** What SonarQube itself says about the accepted fix. */
   sonarqube?: string;
+  /** What the crew itself could show about the accepted fix. */
+  evidence?: string;
 }
 
 /** The first try and one retry. */
@@ -45,9 +47,21 @@ export interface RunState {
   status: 'running' | 'completed';
   planned: boolean;
   restarts: number;
+  startedAt: string;
+  /** The crew stays on duty at least until then. Fixed when the run starts, so a restart cannot move it. */
+  watchUntil?: string;
+  /** When SonarQube was last read. */
+  lastScanAt?: string;
   issues: IssueRecord[];
   skipped: SkippedIssue[];
 }
+
+const newRecord = (issue: Issue): IssueRecord => ({
+  ...issue,
+  status: 'queued',
+  attempts: 0,
+  timesMs: { fixing: 0, checking: 0, review: 0, waiting: 0 },
+});
 
 const MOVES: Record<IssueStatus, readonly IssueStatus[]> = {
   queued: ['fixing'],
@@ -107,11 +121,14 @@ export class StateStore {
     return join(runDir, 'state.json');
   }
 
-  static create(runDir: string): StateStore {
+  static create(runDir: string, watchMs = 0): StateStore {
+    const now = Date.now();
     const store = new StateStore(StateStore.path(runDir), {
       status: 'running',
       planned: false,
       restarts: 0,
+      startedAt: new Date(now).toISOString(),
+      ...(watchMs > 0 ? { watchUntil: new Date(now + watchMs).toISOString() } : {}),
       issues: [],
       skipped: [],
     });
@@ -137,14 +154,30 @@ export class StateStore {
     this.#save({
       ...this.#state,
       planned: true,
-      issues: issues.map((issue) => ({
-        ...issue,
-        status: 'queued',
-        attempts: 0,
-        timesMs: { fixing: 0, checking: 0, review: 0, waiting: 0 },
-      })),
+      lastScanAt: new Date().toISOString(),
+      issues: issues.map(newRecord),
       skipped: [...skipped],
     });
+  }
+
+  /** Every issue this run has queued or skipped so far. */
+  seen(): Set<string> {
+    return new Set([...this.#state.issues, ...this.#state.skipped].map((issue) => issue.key));
+  }
+
+  /** Adds what a later scan found. Issues the run already knows stay as they are. */
+  addToQueue(issues: readonly Issue[], skipped: readonly SkippedIssue[] = []): void {
+    const seen = this.seen();
+    const isNew = ({ key }: Issue) => !seen.has(key) && Boolean(seen.add(key));
+    this.#save({
+      ...this.#state,
+      issues: [...this.#state.issues, ...issues.filter(isNew).map(newRecord)],
+      skipped: [...this.#state.skipped, ...skipped.filter(isNew)],
+    });
+  }
+
+  recordScan(): void {
+    this.#save({ ...this.#state, lastScanAt: new Date().toISOString() });
   }
 
   issue(key: string): IssueRecord {
@@ -153,7 +186,7 @@ export class StateStore {
     return issue;
   }
 
-  move(key: string, to: IssueStatus, details: Pick<IssueRecord, 'reason' | 'commit' | 'sonarqube'> = {}): void {
+  move(key: string, to: IssueStatus, details: Pick<IssueRecord, 'reason' | 'commit' | 'sonarqube' | 'evidence'> = {}): void {
     const issue = this.issue(key);
     if (!MOVES[issue.status].includes(to)) {
       throw new Error(`Issue ${key} cannot move from ${issue.status} to ${to}.`);

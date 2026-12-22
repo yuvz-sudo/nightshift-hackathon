@@ -1,0 +1,12 @@
+diff --git a/src/v6/TagPath.js b/src/v6/TagPath.js
+index 98148c7..94d7bd0 100644
+--- a/src/v6/TagPath.js
++++ b/src/v6/TagPath.js
+@@ -16,7 +16,6 @@ export default class TagPath{
+         if(tName.length === 0){
+           tName = text; text = "";
+         }
+-        i++;
+         for (; i < pathStr.length; i++) {
+           ch = pathStr[i];
+           if(ch=== "=") continue;

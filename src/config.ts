@@ -8,6 +8,7 @@ import { parseTargets, type Target } from './targets.ts';
 const TARGETS_PATH = join(import.meta.dirname, '..', 'targets.json');
 const DEFAULT_SONAR_URL = 'https://sonarcloud.io';
 const DEFAULT_FIXER_TIMEOUT_SECONDS = 900;
+const MAX_WATCH_HOURS = 72;
 
 type Env = Record<string, string | undefined>;
 
@@ -41,6 +42,20 @@ export function fixerConfig(env: Env = process.env): FixerConfig {
   const timeoutSeconds = Number(optional(env, 'CREW_FIXER_TIMEOUT_SECONDS') ?? DEFAULT_FIXER_TIMEOUT_SECONDS);
   if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1) throw new Error('CREW_FIXER_TIMEOUT_SECONDS must be a whole number of seconds.');
   return { service: match[1]!, model: match[2]!, timeoutSeconds, knownSecrets: knownSecrets(env) };
+}
+
+/** The least time a new run stays on duty. Without CREW_WATCH_HOURS it ends when the queue is empty. */
+export function watchMs(env: Env = process.env): number {
+  const hours = Number(optional(env, 'CREW_WATCH_HOURS') ?? 0);
+  if (!(hours >= 0 && hours <= MAX_WATCH_HOURS)) throw new Error(`CREW_WATCH_HOURS must be a number from 0 to ${MAX_WATCH_HOURS}.`);
+  return hours * 60 * 60 * 1000;
+}
+
+/** The model that judges fixes. It can differ from the one that writes them. */
+export function reviewerModel(env: Env = process.env): string {
+  const model = optional(env, 'CREW_REVIEWER_MODEL') ?? required(env, 'CREW_MODEL');
+  if (!/^[^:]+:.+/.test(model)) throw new Error('CREW_REVIEWER_MODEL must look like vendor:model, for example ollama:qwen3-coder:latest.');
+  return model;
 }
 
 /** The crew's own secrets, which must never show up in a file. */

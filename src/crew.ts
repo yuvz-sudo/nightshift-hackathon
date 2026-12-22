@@ -11,7 +11,7 @@ import {
   type AgentWorkflowRunInput,
   type JsonObject,
 } from '@future-agi/omega-core';
-import type { Agents, FixOutcome, IssueContext, Verdict } from './agents.ts';
+import type { Agents, FixOutcome, IssueContext, Plan, Verdict } from './agents.ts';
 import { EventLog, HEARTBEAT_MS, type LogEvent } from './events.ts';
 import { acquireLock } from './lock.ts';
 import { MAX_ATTEMPTS, StateStore, isFinished, readJson, writeJsonAtomic } from './state.ts';
@@ -28,6 +28,12 @@ export const MAX_ISSUES = MAX_PASSES / MAX_ATTEMPTS;
 
 /** Planner and reporter once, fixer and verifier once per pass. Omega's default of 64 stops at 31 passes. */
 const MAX_SUPERSTEPS = 2 + 2 * MAX_PASSES;
+
+/** How often the crew reads SonarQube again while it has nothing to do. */
+const RESCAN_MS = 15 * 60 * 1000;
+
+/** The longest single sleep while watching, so a Mac that slept does not oversleep by much. */
+const WATCH_SLEEP_MS = 60 * 1000;
 
 /** Longer than a guard needs to notice that the crew was killed and to stop what it had started. */
 const GUARD_STOP_MS = 1000;
@@ -48,11 +54,24 @@ export const crewWorkflow: AgentWorkflow = {
   ],
 };
 
+/** What the crew does right now. Every heartbeat says it. */
+interface Activity {
+  mode: 'working' | 'watching';
+}
+
+const planDetails = ({ queue, skipped }: Plan) => ({
+  found: queue.length + skipped.length,
+  queued: queue.length,
+  skipped: skipped.length,
+  issues: queue.map((issue) => issue.key),
+  skippedIssues: skipped.map(({ key, reason }) => ({ issue: key, reason })),
+});
+
 /**
  * The four steps. Each one decides what to do from the saved state, never from where the workflow
  * thinks it is, so a step replayed after a crash does not repeat finished work.
  */
-function stepBodies(agents: Agents, store: StateStore, log: EventLog): Record<Step, () => Promise<JsonObject>> {
+function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: Activity, rescanMs: number): Record<Step, () => Promise<JsonObject>> {
   const logEvent: LogEvent = (event, details) => log.write(event, details);
   const move = (...[key, to, details = {}]: Parameters<StateStore['move']>) => {
     store.move(key, to, details);
@@ -81,6 +100,37 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog): Record<St
     }
   };
 
+  const scanAgain = async () => {
+    try {
+      const seen = store.seen();
+      const plan = await agents.planner.plan(logEvent, { seen, queued: store.state.issues.length });
+      const fresh: Plan = { queue: plan.queue.filter(({ key }) => !seen.has(key)), skipped: plan.skipped.filter(({ key }) => !seen.has(key)) };
+      store.addToQueue(fresh.queue, fresh.skipped);
+      log.write('watch.scanned', planDetails(fresh));
+    } catch (error) {
+      // SonarQube may answer again at the next scan.
+      log.write('watch.scan_failed', { error: messageOf(error) });
+    }
+    store.recordScan();
+  };
+
+  /** With an empty queue, stays on duty until a scan finds new issues or the watch is over. */
+  const watch = async () => {
+    const { watchUntil } = store.state;
+    const end = watchUntil === undefined ? 0 : Date.parse(watchUntil);
+    if (remaining() > 0 || Date.now() >= end) return;
+    activity.mode = 'watching';
+    log.write('watch.started', { until: watchUntil });
+    while (remaining() === 0 && Date.now() < end) {
+      const nextScan = Date.parse(store.state.lastScanAt ?? store.state.startedAt) + rescanMs;
+      const wait = Math.min(nextScan, end) - Date.now();
+      if (wait > 0) await sleep(Math.min(wait, WATCH_SLEEP_MS));
+      else await scanAgain();
+    }
+    activity.mode = 'working';
+    log.write('watch.ended', { reason: remaining() > 0 ? 'new issues' : 'the watch is over', newIssues: remaining() });
+  };
+
   /** The issue this process itself sent back to `fixing`. Any other one found there was interrupted. */
   let retrying: string | undefined;
 
@@ -90,13 +140,7 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog): Record<St
         const { queue, skipped } = await agents.planner.plan(logEvent);
         if (queue.length > MAX_ISSUES) throw new Error(`The planner queued more than ${MAX_ISSUES} issues.`);
         store.setQueue(queue, skipped);
-        log.write('queue.planned', {
-          found: queue.length + skipped.length,
-          queued: queue.length,
-          skipped: skipped.length,
-          issues: queue.map((issue) => issue.key),
-          skippedIssues: skipped.map(({ key, reason }) => ({ issue: key, reason })),
-        });
+        log.write('queue.planned', planDetails({ queue, skipped }));
       }
       return { remaining: remaining() };
     },
@@ -141,16 +185,22 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog): Record<St
         } catch (error) {
           verdict = { accepted: false, reason: `The verifier failed: ${messageOf(error)}` };
         }
-        const { accepted, reason = 'No reason given.', commit, sonarqube } = verdict;
+        const { accepted, reason = 'No reason given.', final = false, commit, sonarqube, evidence } = verdict;
         if (accepted) {
-          move(key, 'accepted', { ...(commit === undefined ? {} : { commit }), ...(sonarqube === undefined ? {} : { sonarqube }) });
-        } else if (attempts < MAX_ATTEMPTS) {
+          move(key, 'accepted', {
+            ...(commit === undefined ? {} : { commit }),
+            ...(sonarqube === undefined ? {} : { sonarqube }),
+            ...(evidence === undefined ? {} : { evidence }),
+          });
+        } else if (!final && attempts < MAX_ATTEMPTS) {
           move(key, 'fixing', { reason });
           retrying = key;
         } else {
           move(key, 'rejected', { reason });
         }
       }
+      // Here and not in a step of its own, so that hours of watching use up no pass of the loop.
+      await watch();
       return { remaining: remaining() };
     },
 
@@ -161,9 +211,9 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog): Record<St
   };
 }
 
-async function runWorkflow(agents: Agents, runDir: string, store: StateStore, log: EventLog): Promise<void> {
+async function runWorkflow(agents: Agents, runDir: string, store: StateStore, log: EventLog, activity: Activity, rescanMs: number): Promise<void> {
   const runtime = new OmegaRuntime();
-  const bodies = stepBodies(agents, store, log);
+  const bodies = stepBodies(agents, store, log, activity, rescanMs);
   for (const step of STEPS) {
     runtime.tools.register(
       defineTool({
@@ -227,10 +277,13 @@ export interface CrewOptions {
   /** A function gets the run's directory, for agents that keep files there. */
   readonly agents: Agents | ((runDir: string) => Agents);
   readonly heartbeatMs?: number;
+  /** The least time a new run stays on duty. A resumed run keeps the end it was started with. */
+  readonly watchMs?: number;
+  readonly rescanMs?: number;
 }
 
 /** Resumes the unfinished run if there is one, otherwise starts a new one. Returns its directory. */
-export async function runCrew({ runsDir, agents, heartbeatMs = HEARTBEAT_MS }: CrewOptions): Promise<string> {
+export async function runCrew({ runsDir, agents, heartbeatMs = HEARTBEAT_MS, watchMs = 0, rescanMs = RESCAN_MS }: CrewOptions): Promise<string> {
   mkdirSync(runsDir, { recursive: true });
   const release = acquireLock(join(runsDir, 'crew.lock'));
   try {
@@ -238,19 +291,21 @@ export async function runCrew({ runsDir, agents, heartbeatMs = HEARTBEAT_MS }: C
     // Colons are not safe in file names everywhere.
     const runDir = unfinished?.runDir ?? join(runsDir, new Date().toISOString().replaceAll(':', '-'));
     if (!unfinished) mkdirSync(runDir);
-    const store = unfinished?.store ?? StateStore.create(runDir);
+    const store = unfinished?.store ?? StateStore.create(runDir, watchMs);
     const log = new EventLog(join(runDir, 'events.jsonl'));
     if (unfinished) {
       store.recordRestart();
       log.write('run.restarted', { restarts: store.state.restarts, pid: process.pid });
       await sleep(GUARD_STOP_MS);
     } else {
-      log.write('run.started', { pid: process.pid });
+      const { watchUntil } = store.state;
+      log.write('run.started', { pid: process.pid, ...(watchUntil === undefined ? {} : { watchUntil }) });
     }
 
-    const stopHeartbeat = log.startHeartbeat(heartbeatMs);
+    const activity: Activity = { mode: 'working' };
+    const stopHeartbeat = log.startHeartbeat(heartbeatMs, () => ({ ...activity }));
     try {
-      await runWorkflow(typeof agents === 'function' ? agents(runDir) : agents, runDir, store, log);
+      await runWorkflow(typeof agents === 'function' ? agents(runDir) : agents, runDir, store, log, activity, rescanMs);
       store.complete();
       log.write('run.completed');
     } catch (error) {

@@ -1,0 +1,11 @@
+diff --git a/src/lib/isDivisibleBy.js b/src/lib/isDivisibleBy.js
+index 2f6c653..d397036 100644
+--- a/src/lib/isDivisibleBy.js
++++ b/src/lib/isDivisibleBy.js
+@@ -3,5 +3,5 @@ import toFloat from './toFloat';
+ 
+ export default function isDivisibleBy(str, num) {
+   assertString(str);
+-  return toFloat(str) % parseInt(num, 10) === 0;
++  return toFloat(str) % Number(num) === 0;
+ }

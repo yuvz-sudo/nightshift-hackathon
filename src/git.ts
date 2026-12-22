@@ -17,6 +17,7 @@ const SAFE_CONFIG = [
 ].flatMap((setting) => ['-c', setting]);
 
 const ISSUE_TRAILER = 'Nightshift-Issue';
+const EVIDENCE_TRAILER = 'Nightshift-Evidence';
 
 export interface ChangedFile {
   readonly path: string;
@@ -63,6 +64,11 @@ const inTree = (tree: Worktree, args: readonly string[]) =>
 
 export async function resolveCommit(repo: string, ref: string): Promise<string> {
   return (await git(['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`])).trim();
+}
+
+/** The id of a commit's content. */
+export async function resolveTree(repo: string, commit: string): Promise<string> {
+  return (await git(['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${commit}^{tree}`])).trim();
 }
 
 export async function branchExists(repo: string, branch: string): Promise<boolean> {
@@ -151,13 +157,18 @@ export async function applyPatch(tree: Worktree, commit: string, patchPath: stri
   return { tree: id, ...(await diffTrees(tree, commit, id)) };
 }
 
+export interface FoundCommit {
+  readonly commit: string;
+  readonly evidence?: string;
+}
+
 /** The commit an earlier attempt already made for this issue, if any. */
-export async function findIssueCommit(repo: string, base: string, branch: string, key: string): Promise<string | undefined> {
-  const format = `--format=%H%n%(trailers:key=${ISSUE_TRAILER},valueonly)`;
+export async function findIssueCommit(repo: string, base: string, branch: string, key: string): Promise<FoundCommit | undefined> {
+  const format = `--format=%H%x1f%(trailers:key=${ISSUE_TRAILER},valueonly)%x1f%(trailers:key=${EVIDENCE_TRAILER},valueonly)`;
   const log = await git(['-C', repo, 'log', '-z', format, `${base}..refs/heads/${branch}`]);
   for (const entry of log.split('\0')) {
-    const [commit, ...values] = entry.trim().split('\n');
-    if (commit && values.some((value) => value.trim() === key)) return commit;
+    const [commit = '', keys = '', evidence = ''] = entry.split('\x1f').map((part) => part.trim());
+    if (keys.split('\n').some((value) => value.trim() === key)) return { commit, ...(evidence ? { evidence } : {}) };
   }
   return undefined;
 }
@@ -167,12 +178,14 @@ export interface FixCommit {
   readonly parent: string;
   readonly tree: string;
   readonly key: string;
+  readonly evidence: string;
   readonly message: string;
 }
 
 /** Commits a tree on the branch without a checkout. The branch moves only if it is still at `parent`. */
-export async function commitTree(repo: string, { branch, parent, tree, key, message }: FixCommit): Promise<string> {
-  const commit = (await git(['-C', repo, 'commit-tree', tree, '-p', parent, '-m', message, '-m', `${ISSUE_TRAILER}: ${key}`])).trim();
+export async function commitTree(repo: string, { branch, parent, tree, key, evidence, message }: FixCommit): Promise<string> {
+  const trailers = `${ISSUE_TRAILER}: ${key}\n${EVIDENCE_TRAILER}: ${evidence}`;
+  const commit = (await git(['-C', repo, 'commit-tree', tree, '-p', parent, '-m', message, '-m', trailers])).trim();
   await git(['-C', repo, 'update-ref', `refs/heads/${branch}`, commit, parent]);
   return commit;
 }

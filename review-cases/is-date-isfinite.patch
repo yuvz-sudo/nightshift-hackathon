@@ -1,0 +1,13 @@
+diff --git a/src/lib/isDate.js b/src/lib/isDate.js
+index 3a1e4af..cd43988 100644
+--- a/src/lib/isDate.js
++++ b/src/lib/isDate.js
+@@ -87,7 +87,7 @@ export default function isDate(input, options) {
+   }
+ 
+   if (!options.strictMode) {
+-    return Object.prototype.toString.call(input) === '[object Date]' && isFinite(input);
++    return Object.prototype.toString.call(input) === '[object Date]' && Number.isFinite(input);
+   }
+ 
+   return false;

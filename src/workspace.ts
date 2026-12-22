@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { readJson, writeJsonAtomic } from './state.ts';
+import type { Coverage } from './coverage.ts';
+import { readJson, writeFileAtomic, writeJsonAtomic } from './state.ts';
 import { TargetUnusableError, type Target } from './targets.ts';
 
 const REPO_ROOT = join(import.meta.dirname, '..');
@@ -35,7 +36,7 @@ export class Workspace {
     this.workDir = join(this.runDir, 'work');
     this.branch = `nightshift/${basename(this.runDir)}`;
     this.#targets = new Map(targets.map((target) => [target.projectKey, target]));
-    for (const folder of [this.workDir, join(this.runDir, 'diffs'), join(this.runDir, 'targets')]) mkdirSync(folder, { recursive: true });
+    for (const folder of [this.workDir, join(this.runDir, 'diffs'), join(this.runDir, 'targets'), join(this.runDir, 'coverage')]) mkdirSync(folder, { recursive: true });
   }
 
   target(projectKey: string): Target {
@@ -61,6 +62,15 @@ export class Workspace {
   /** The fixer's diff of one attempt. It stays after a rejection. */
   patchPath(key: string, attempt: number): string {
     return join(this.runDir, 'diffs', `${key}.${attempt}.patch`);
+  }
+
+  /** What the checks run in one state of the code, named by its git tree. */
+  readCoverage(tree: string): Coverage | undefined {
+    return readJson<Coverage>(join(this.runDir, 'coverage', `${tree}.json`));
+  }
+
+  saveCoverage(tree: string, coverage: Coverage): void {
+    writeFileAtomic(join(this.runDir, 'coverage', `${tree}.json`), JSON.stringify(coverage));
   }
 
   readPrepared(projectKey: string): PreparedTarget | undefined {

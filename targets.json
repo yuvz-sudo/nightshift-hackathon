@@ -9,7 +9,7 @@
       { "cwd": "dukaan-saathi/backend", "command": ["uv", "venv", "--python", "3.12", ".venv"] },
       {
         "cwd": "dukaan-saathi/backend",
-        "command": ["uv", "pip", "install", "--python", ".venv/bin/python", "-r", "requirements.txt", "pytest-xdist"]
+        "command": ["uv", "pip", "install", "--python", ".venv/bin/python", "-r", "requirements.txt", "pytest-xdist", "pytest-cov"]
       },
       { "cwd": "dukaan-saathi/frontend", "command": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"] }
     ],
@@ -18,8 +18,12 @@
         "name": "backend tests",
         "paths": ["dukaan-saathi/backend/app/"],
         "cwd": "dukaan-saathi/backend",
-        "command": [".venv/bin/python", "-m", "pytest", "-n", "8", "-q", "--junitxml=.nightshift-junit.xml"],
-        "junit": ".nightshift-junit.xml"
+        "command": [
+          ".venv/bin/python", "-m", "pytest", "-n", "8", "-q", "--junitxml=.nightshift-junit.xml",
+          "--cov=app", "--cov-report=json:.nightshift-coverage.json"
+        ],
+        "junit": ".nightshift-junit.xml",
+        "coverage": { "tool": "coverage.py", "report": ".nightshift-coverage.json" }
       },
       {
         "name": "frontend build",
@@ -37,7 +41,7 @@
     "skipRulePrefixes": [],
     "install": [{ "command": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"] }],
     "checks": [
-      { "name": "specs", "command": ["npx", "--no-install", "jasmine", "spec/*spec.js"] },
+      { "name": "specs", "command": ["npx", "--no-install", "jasmine", "spec/*spec.js"], "coverage": { "tool": "v8" } },
       { "name": "typings", "command": ["npx", "--no-install", "tsc", "--noEmit", "spec/typings/typings-test.ts"] }
     ]
   },
@@ -53,7 +57,8 @@
       { "name": "lint", "command": ["npm", "run", "lint"] },
       {
         "name": "tests",
-        "command": ["npx", "--no-install", "mocha", "--require", "@babel/register", "--reporter", "dot", "--recursive"]
+        "command": ["npx", "--no-install", "mocha", "--require", "@babel/register", "--reporter", "dot", "--recursive"],
+        "coverage": { "tool": "v8" }
       }
     ]
   }

@@ -1,0 +1,11 @@
+diff --git a/src/lib/toInt.js b/src/lib/toInt.js
+index 232fd1d..af48d85 100644
+--- a/src/lib/toInt.js
++++ b/src/lib/toInt.js
+@@ -2,5 +2,5 @@ import assertString from './util/assertString';
+ 
+ export default function toInt(str, radix) {
+   assertString(str);
+-  return parseInt(str, radix || 10);
++  return Number.parseInt(str, radix || 10);
+ }

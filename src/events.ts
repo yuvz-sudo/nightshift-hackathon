@@ -24,9 +24,9 @@ export class EventLog {
     appendFileSync(this.#path, `${JSON.stringify({ ...details, time: new Date().toISOString(), event })}\n`);
   }
 
-  /** Returns a function that stops the heartbeat. */
-  startHeartbeat(intervalMs: number = HEARTBEAT_MS): () => void {
-    const timer = setInterval(() => this.write('heartbeat'), intervalMs);
+  /** `details` is asked at every beat. Returns a function that stops the heartbeat. */
+  startHeartbeat(intervalMs: number = HEARTBEAT_MS, details: () => Record<string, unknown> = () => ({})): () => void {
+    const timer = setInterval(() => this.write('heartbeat', details()), intervalMs);
     return () => clearInterval(timer);
   }
 }

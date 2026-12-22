@@ -50,6 +50,13 @@ Rules:
 - You cannot run commands. Tests run after you finish.
 - If "previousAttempt" is present, your last fix was rejected for that reason. Avoid it this time.`;
 
+/** What the crew knows about a rule beyond SonarQube's own message. */
+const RULE_HINTS: Readonly<Record<string, string>> = {
+  S9011: `For this rule, add type="submit" to the flagged <button>, and change nothing else, not even whitespace. A button
+without a type is already a submit button in HTML, so this keeps the behaviour. Do not use type="button": it
+would stop the button from submitting its form. Leave a button alone that has a type or spread props.`,
+};
+
 interface RunEnd {
   readonly kind: 'done' | 'outage' | 'failed';
   readonly problem: string;
@@ -206,7 +213,8 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
     // The line numbers belong to the code SonarQube saw, not to the integration branch.
     const original = (await readFileAt(repo, workspace.prepared(issue.target).base, issue.file)) ?? '';
     const code = flaggedLines(original, issue, 0);
-    const prompt = `${INSTRUCTIONS}\n\n${JSON.stringify(
+    const hint = RULE_HINTS[issue.rule.slice(issue.rule.indexOf(':') + 1)];
+    const prompt = `${INSTRUCTIONS}\n\n${hint === undefined ? '' : `${hint}\n\n`}${JSON.stringify(
       {
         rule: issue.rule,
         message: issue.message,

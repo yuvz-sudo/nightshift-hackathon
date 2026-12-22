@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { missingReporter } from './agents.ts';
-import { fixerConfig, knownSecrets, loadTargets, plannerConfig } from './config.ts';
+import { fixerConfig, knownSecrets, loadTargets, plannerConfig, reviewerModel, watchMs } from './config.ts';
 import { runCrew } from './crew.ts';
 import { createFixer } from './fixer.ts';
 import { createPlanner } from './planner.ts';
+import { createReporter } from './reporter.ts';
 import { createVerifier } from './verifier.ts';
 import { Workspace } from './workspace.ts';
 
@@ -24,18 +24,21 @@ process.env.OMEGA_HOME ??= join(runsDir, '.omega');
 try {
   const planning = plannerConfig();
   const fixing = fixerConfig();
+  const { model, env } = planning;
+  const reviewer = reviewerModel();
   // All of them, because a resumed run can hold targets that CREW_TARGETS leaves out now.
   const targets = loadTargets();
   requireTirion();
   const runDir = await runCrew({
     runsDir,
+    watchMs: watchMs(),
     agents: (dir) => {
       const workspace = new Workspace(dir, targets);
       return {
         planner: createPlanner(planning),
         fixer: createFixer(workspace, fixing),
-        verifier: createVerifier(workspace, { model: planning.model, env: planning.env, knownSecrets: knownSecrets() }),
-        reporter: missingReporter,
+        verifier: createVerifier(workspace, { model, reviewerModel: reviewer, env, knownSecrets: knownSecrets() }),
+        reporter: createReporter({ runDir: dir, model, env, knownSecrets: knownSecrets() }),
       };
     },
   });

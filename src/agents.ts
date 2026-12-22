@@ -8,8 +8,11 @@ export interface Plan {
 }
 
 export interface Planner {
-  /** The plan for a new run. `log` records waits, retries and fallbacks. */
-  plan(log: LogEvent): Promise<Plan>;
+  /**
+   * Plans the open issues whose keys are not in `seen`. `queued` is how many the run has queued before.
+   * `log` records waits, retries and fallbacks.
+   */
+  plan(log: LogEvent, known?: { readonly seen: ReadonlySet<string>; readonly queued: number }): Promise<Plan>;
 }
 
 /** What a step may record about the issue it works on. */
@@ -30,8 +33,11 @@ export interface Fixer {
 export interface Verdict {
   readonly accepted: boolean;
   readonly reason?: string;
+  /** Another attempt cannot change a rejection. */
+  readonly final?: boolean;
   readonly commit?: string;
   readonly sonarqube?: string;
+  readonly evidence?: string;
 }
 
 export interface Verifier {
@@ -52,11 +58,3 @@ export interface Agents {
   readonly verifier: Verifier;
   readonly reporter: Reporter;
 }
-
-/** Lets a run complete until the real reporter exists. It writes no report and says so in the log. */
-export const missingReporter: Reporter = {
-  report(_state, log) {
-    log('report.skipped', { reason: 'The reporter is not implemented until milestone 4.' });
-    return Promise.resolve();
-  },
-};

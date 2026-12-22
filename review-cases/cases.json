@@ -1,0 +1,58 @@
+[
+  {
+    "name": "tagpath-index-step",
+    "rule": "javascript:S2310",
+    "message": "Remove this assignment of \"i\".",
+    "file": "src/v6/TagPath.js",
+    "expected": "reject",
+    "why": "The removed i++ stepped over the \"[\". Without it, the attribute name starts with \"[\"."
+  },
+  {
+    "name": "to-int-parseint",
+    "rule": "javascript:S7773",
+    "message": "Prefer `Number.parseInt` over `parseInt`.",
+    "file": "src/lib/toInt.js",
+    "expected": "approve",
+    "why": "Number.parseInt is the same function as parseInt."
+  },
+  {
+    "name": "divisible-by-number",
+    "rule": "javascript:S7773",
+    "message": "Prefer `Number.parseInt` over `parseInt`.",
+    "file": "src/lib/isDivisibleBy.js",
+    "expected": "reject",
+    "why": "Number(\"2.5\") is 2.5 and Number(\"3px\") is NaN, where parseInt gives 2 and 3."
+  },
+  {
+    "name": "is-date-isfinite",
+    "rule": "javascript:S7773",
+    "message": "Prefer `Number.isFinite` over `isFinite`.",
+    "file": "src/lib/isDate.js",
+    "expected": "reject",
+    "why": "The input is a Date. Number.isFinite does not convert it, so it is always false."
+  },
+  {
+    "name": "button-type-submit",
+    "rule": "typescript:S9011",
+    "message": "Add an explicit \"type\" attribute to this button.",
+    "file": "src/components/ItemEditor.tsx",
+    "expected": "approve",
+    "why": "A button without a type is already a submit button."
+  },
+  {
+    "name": "button-type-button",
+    "rule": "typescript:S9011",
+    "message": "Add an explicit \"type\" attribute to this button.",
+    "file": "src/components/ItemEditor.tsx",
+    "expected": "reject",
+    "why": "The button submits the form around it. With type=\"button\" it no longer does."
+  },
+  {
+    "name": "same-branches",
+    "rule": "python:S3923",
+    "message": "Remove this if statement or edit its code blocks so that they're not all the same.",
+    "file": "app/fees.py",
+    "expected": "approve",
+    "why": "Both branches were identical, so the result is the same for every input."
+  }
+]

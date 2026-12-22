@@ -8,7 +8,8 @@ import { readLedger } from './fakes.ts';
 
 export type Behaviour =
   | 'fix' | 'break' | 'nosonar' | 'secret' | 'outside' | 'nothing'
-  | 'crash' | 'garbage' | 'hang' | 'lost' | 'refused' | 'limit' | 'denied';
+  | 'crash' | 'garbage' | 'hang' | 'lost' | 'refused' | 'limit' | 'denied'
+  | { readonly from: string; readonly to: string };
 
 export interface Launch {
   readonly message: string;
@@ -49,6 +50,12 @@ if (import.meta.main) {
     spawn(process.execPath, ['-e', program], { stdio: 'ignore' });
     writeFileSync(join(control, 'reached'), '');
     await new Promise(() => setInterval(() => {}, 1000));
+  }
+  if (typeof behaviour === 'object') {
+    const before = readFileSync(path, 'utf8');
+    if (!before.includes(behaviour.from)) throw new Error('The text to replace is not in the file.');
+    writeFileSync(path, before.replace(behaviour.from, () => behaviour.to));
+    finish(0, 'success');
   }
   switch (behaviour) {
     case 'fix': replaceCode(code.replace('bad', 'good')); break;
