@@ -34,6 +34,7 @@ if (source.includes('good') && existsSync(control + '/hang-check')) {
   writeFileSync(control + '/reached', '');
   setInterval(() => {}, 1000);
 } else if (source.includes('broken')) {
+  console.log('  ' + '․'.repeat(80));
   console.log('expected good but found broken');
   process.exitCode = 1;
 }

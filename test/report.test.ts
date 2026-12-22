@@ -67,7 +67,7 @@ test('the report is complete, honest and has the bad news first', async (t) => {
   ]) position(text);
   assert.ok(!report.includes(SECRET));
   assert.equal(events.find((event) => event.event === 'report.written')!.summary, true);
-  assert.doesNotMatch(JSON.stringify((model.calls[0]!.input as unknown as { problems: string[] }).problems), /\d/, 'the agent gets no counts');
+  assert.doesNotMatch(JSON.stringify(model.calls[0]!.input), /\d/, 'the agent gets no numbers to repeat');
 });
 
 test('with the model down, the report is written without a summary', async (t) => {
@@ -83,6 +83,7 @@ for (const summary of ['The crew fixed 12 issues.', 'Three fixes were accepted.'
     const model = await startModel(t, () => ({ summary }));
     const { report } = await reportWith(t, model.url);
     assert.equal(model.calls.length, 2);
+    assert.ok((model.calls[1]!.input as unknown as { problemWithPreviousAnswer: string }).problemWithPreviousAnswer);
     assert.match(report, /No summary:/);
   });
 }

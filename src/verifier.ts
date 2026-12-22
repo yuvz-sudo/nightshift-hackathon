@@ -29,6 +29,9 @@ export const COVERED = 'the tests run every changed place';
 export const MECHANICAL = 'accepted as mechanical, not covered by tests';
 const NOT_COVERED = 'not covered by tests';
 
+/** A test runner's row of progress dots, which would push the failure itself out of the report. */
+const PROGRESS_LINE = /^\s*[.․]{5,}\s*(?:\[\s*\d+%\])?\s*$/gm;
+
 /** Where a check's coverage goes, inside the checks worktree. */
 const V8_FOLDER = '.nightshift-coverage';
 
@@ -65,7 +68,7 @@ export function createVerifier(workspace: Workspace, config: VerifierConfig): Ve
   const ready = new Map<string, Worktree>();
 
   /** The end of a command's output, where the failure usually is. */
-  const tail = (output: string) => oneLine(redactSecrets(output, config.knownSecrets).slice(-1500), 1500);
+  const tail = (output: string) => oneLine(redactSecrets(output, config.knownSecrets).replace(PROGRESS_LINE, '').slice(-1500), 1500);
 
   async function runCheck(tree: Worktree, target: Target, check: Check): Promise<CheckRun> {
     const cwd = join(tree.path, check.cwd ?? '');
