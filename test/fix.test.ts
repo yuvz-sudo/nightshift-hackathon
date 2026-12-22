@@ -158,7 +158,7 @@ test('accepted fixes become one commit each on the integration branch, and the c
   const allowed = launch!.args.filter((_, index, args) => args[index - 1] === '--allow-tool');
   assert.deepEqual(allowed, ['read_slice', 'grep', 'glob', 'apply_patch', 'write_file']);
   const settings = readFileSync(join(runDir, 'work', 'tirion-home', 'config', 'user-settings.toml'), 'utf8');
-  for (const path of [realpathSync(repo), join(runDir, 'work', 'one', 'checks')]) {
+  for (const path of [realpathSync(repo), join(runDir, 'work', 'one', 'checks'), '/usr']) {
     for (const tool of ['Read', 'Search', 'Edit']) assert.ok(settings.includes(`"${tool}(${path}/**)"`), `${tool} ${path}`);
   }
 });

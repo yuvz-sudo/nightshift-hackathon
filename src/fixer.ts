@@ -55,10 +55,22 @@ interface RunEnd {
   readonly problem: string;
 }
 
+/** Characters that Tirion's rules read as a pattern. */
+const PATTERN_CHARACTERS = /[*?[\]{}()!\\]/;
+
+/**
+ * Every top-level folder but the one that holds the worktree. Tirion refuses most paths outside a
+ * workspace by itself, but it lets its tools read the system's temp folder.
+ */
+function otherTopFolders(tree: Worktree): string[] {
+  const own = tree.path.split('/')[1];
+  return readdirSync('/').filter((name) => name !== own && !PATTERN_CHARACTERS.test(name)).map((name) => `/${name}`);
+}
+
 /** The user's settings stay untouched: these belong to this run only. */
 function tirionSettings({ service, model }: FixerConfig, tree: Worktree, otherCheckouts: readonly string[]): string {
   // Tirion counts every worktree of a repository, the main clone included, as part of the same workspace.
-  const outside = otherCheckouts.flatMap((path) => ['Read', 'Search', 'Edit'].flatMap((tool) => [`${tool}(${path})`, `${tool}(${path}/**)`]));
+  const outside = [...otherCheckouts, ...otherTopFolders(tree)].flatMap((path) => ['Read', 'Search', 'Edit'].flatMap((tool) => [`${tool}(${path})`, `${tool}(${path}/**)`]));
   const deny = [...outside, `Edit(${tree.path}/.git)`, ...DENIED.map((name) => `${name}(*)`)];
   return `[permissions]
 access = "workspace"
@@ -124,7 +136,7 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
   /** Tirion only warns about a deny rule it ignores, so the settings are checked before every issue. */
   async function writeSettings(repo: string, tree: Worktree): Promise<void> {
     const others = (await listWorktrees(repo)).filter((path) => path !== tree.path);
-    if ([tree.path, ...others].some((path) => /[*?[\]{}()!\\]/.test(path))) {
+    if ([tree.path, ...others].some((path) => PATTERN_CHARACTERS.test(path))) {
       throw new TargetUnusableError('A checkout path has characters that Tirion reads as a pattern, so access to it cannot be denied.');
     }
     mkdirSync(join(tirionHome, 'config'), { recursive: true });
