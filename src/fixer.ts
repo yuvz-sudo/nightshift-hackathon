@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { FileSubagentSessionStore, LocalSandbox, SubagentSupervisor } from '@future-agi/omega-core';
 import type { FixOutcome, Fixer, IssueContext } from './agents.ts';
 import { GUARD_PATH } from './commands.ts';
+import { findCover, squeeze } from './covered.ts';
 import { changedLines } from './evidence.ts';
 import { addWorktree, diffWorktree, listWorktrees, readFileAt, removeWorktree, resetWorktree, resolveCommit, type Worktree } from './git.ts';
 import { programPath } from './programs.ts';
@@ -28,8 +29,11 @@ export interface FixerConfig {
   readonly knownSecrets?: readonly string[];
 }
 
-/** Reading, searching and editing. No shell, network or subagents. */
-const ALLOWED_TOOLS = ['read_slice', 'grep', 'glob', 'apply_patch', 'write_file'];
+/**
+ * Reading, searching and editing. No shell, network or subagents. `resolve_edit_failure` writes nothing: without
+ * it, Tirion cannot end a run in which an edit failed that turned out not to be needed.
+ */
+const ALLOWED_TOOLS = ['read_slice', 'grep', 'glob', 'apply_patch', 'write_file', 'resolve_edit_failure'];
 const DENIED = ['Bash', 'NetCommand', 'Net', 'WebFetch', 'WebSearch', 'MCP', 'Browser', 'Computer', 'Memory', 'Publish'];
 
 const FORCED_STOP_AFTER_MS = 20_000;
@@ -59,8 +63,12 @@ would stop the button from submitting its form. Leave a button alone that has a 
 };
 
 interface RunEnd {
-  readonly kind: 'done' | 'outage' | 'failed';
+  /** `incomplete`: the model gave up part way, so another run can end differently. */
+  readonly kind: 'done' | 'outage' | 'incomplete' | 'failed';
   readonly problem: string;
+  /** Tirion's own words for how the run ended, for the log. */
+  readonly classification?: string;
+  readonly outcome?: string;
 }
 
 /** Characters that Tirion's rules read as a pattern. */
@@ -103,10 +111,8 @@ function flaggedLines(text: string, issue: IssueRecord, context: number): string
   return text.split('\n').slice(Math.max(0, issue.startLine - 1 - context), (issue.endLine ?? issue.startLine) + context).join('\n');
 }
 
-const squeeze = (text: string) => text.replace(/\s+/g, ' ').trim();
-
 /** Reads Tirion's `result-json` output. Its own claim of success is not evidence and is not kept. */
-function readEnd(stdout: string, exitCode: number, timedOut: boolean, durationMs: number, timeoutSeconds: number): RunEnd {
+function readEnd(stdout: string, stderr: string, exitCode: number, timedOut: boolean, durationMs: number, timeoutSeconds: number): RunEnd {
   if (timedOut || (exitCode === 143 && durationMs >= timeoutSeconds * 900)) {
     return { kind: 'failed', problem: `Tirion ran into its limit of ${timeoutSeconds} seconds.` };
   }
@@ -118,13 +124,19 @@ function readEnd(stdout: string, exitCode: number, timedOut: boolean, durationMs
     if (exitCode === 0) return { kind: 'failed', problem: 'Tirion ended without a readable result.' };
   }
   const classification = typeof result.exit_classification === 'string' ? result.exit_classification : '';
-  if (exitCode === 0 && classification === 'success') return { kind: 'done', problem: '' };
+  const { status, reason } = (typeof result.outcome === 'object' && result.outcome !== null ? result.outcome : {}) as Record<string, unknown>;
+  const outcome = [status, reason].filter((part) => typeof part === 'string').join(': ');
+  const words = { ...(classification ? { classification } : {}), ...(outcome ? { outcome } : {}) };
+  if (exitCode === 0 && classification === 'success') return { kind: 'done', problem: '', ...words };
   if (classification === 'permission_fail') {
-    return { kind: 'failed', problem: 'Tirion was stopped because it asked for access it does not have.' };
+    return { kind: 'failed', problem: 'Tirion was stopped because it asked for access it does not have.', ...words };
   }
   const error = typeof result.error === 'string' ? squeeze(result.error).slice(0, 300) : '';
-  if (OUTAGE.test(error)) return { kind: 'outage', problem: error };
-  return { kind: 'failed', problem: `Tirion failed with exit code ${exitCode}${error ? `: ${error}` : ''}.` };
+  if (OUTAGE.test(error)) return { kind: 'outage', problem: error, ...words };
+  // The last line of standard error says why, also when the result has no error text.
+  const detail = [outcome, error || squeeze(stderr.trim().split('\n').at(-1) ?? '').slice(0, 300)].filter(Boolean).join('; ');
+  const problem = `Tirion failed with exit code ${exitCode}${detail ? `: ${detail}` : ''}.`;
+  return { kind: classification === 'incomplete' ? 'incomplete' : 'failed', problem, ...words };
 }
 
 export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
@@ -161,12 +173,14 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
 
   async function runTirion(prompt: string, tree: Worktree, issue: IssueRecord): Promise<RunEnd & { durationMs: number }> {
     let stdout = '';
+    let stderr = '';
     /** Omega saves the output it gets in the run directory, so secrets are removed first. */
     class RedactingSandbox extends LocalSandbox {
       override async run(...args: Parameters<LocalSandbox['run']>): ReturnType<LocalSandbox['run']> {
         const result = await super.run(...args);
         stdout = result.stdout;
-        return { ...result, stdout: redactSecrets(result.stdout, secrets), stderr: redactSecrets(result.stderr, secrets) };
+        stderr = redactSecrets(result.stderr, secrets);
+        return { ...result, stdout: redactSecrets(result.stdout, secrets), stderr };
       }
     }
     const sandbox = new RedactingSandbox({ mode: 'local', root: tree.path, maxOutputBytes: 16 * 1024 * 1024 });
@@ -203,7 +217,7 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
       const { result, error } = await supervisor.wait(session.id);
       const durationMs = performance.now() - started;
       if (!result) return { kind: 'failed', problem: `Tirion could not be started: ${error ?? 'no reason given'}.`, durationMs };
-      return { ...readEnd(stdout, result.exitCode, result.timedOut, durationMs, config.timeoutSeconds), durationMs };
+      return { ...readEnd(stdout, stderr, result.exitCode, result.timedOut, durationMs, config.timeoutSeconds), durationMs };
     } finally {
       await sandbox.dispose();
     }
@@ -230,25 +244,35 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
       2,
     )}\n`;
 
-    for (let waits = 0; ; waits++) {
-      const end = await runTirion(prompt, tree, issue);
-      context.log('tirion.finished', { issue: issue.key, attempt: issue.attempts, durationMs: Math.round(end.durationMs), result: end.kind, ...(end.problem ? { problem: end.problem } : {}) });
-      if (end.kind === 'outage') {
-        context.addTime('waiting', end.durationMs);
-        await waitForRecovery(issue.key, end.problem, waits, config.outageDelaysMs ?? OUTAGE_DELAYS_MS, context);
+    let waits = 0;
+    let retried = false;
+    for (;;) {
+      const { durationMs, kind, problem, ...words } = await runTirion(prompt, tree, issue);
+      context.log('tirion.finished', { issue: issue.key, attempt: issue.attempts, durationMs: Math.round(durationMs), result: kind, ...words, ...(problem ? { problem } : {}) });
+      if (kind === 'outage') {
+        context.addTime('waiting', durationMs);
+        await waitForRecovery(issue.key, problem, waits++, config.outageDelaysMs ?? OUTAGE_DELAYS_MS, context);
         await resetWorktree(tree, head);
         continue;
       }
-      context.addTime('fixing', end.durationMs);
+      context.addTime('fixing', durationMs);
+      if (kind === 'incomplete' && !retried) {
+        retried = true;
+        context.log('tirion.retrying', { issue: issue.key, attempt: issue.attempts, problem });
+        await resetWorktree(tree, head);
+        continue;
+      }
 
       const { patch, files } = await diffWorktree(tree, head);
       const secret = looksLikeSecret(changedLines(patch).added.join('\n'), secrets);
       writeFileAtomic(workspace.patchPath(issue.key, issue.attempts), secret ? redactSecrets(patch, secrets) : patch);
       if (secret) return { fixed: false, reason: 'It adds something that looks like a secret.' };
-      if (end.kind === 'failed') return { fixed: false, reason: end.problem };
-      if (files.length === 0 && code.trim() !== '') {
-        const current = (await readFileAt(repo, head, issue.file)) ?? '';
-        if (!squeeze(current).includes(squeeze(code))) return { fixed: false, reason: 'already fixed' };
+      if (kind !== 'done') return { fixed: false, reason: problem };
+      if (files.length === 0) {
+        const covered = await findCover(repo, workspace.prepared(issue.target).base, head, issue);
+        if (covered.state !== 'open') {
+          return { fixed: false, reason: 'An earlier fix changed the flagged code, and the fixer found nothing left to do.', coveredBy: covered.cover };
+        }
       }
       return { fixed: true };
     }
@@ -261,6 +285,10 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
       const repo = workspace.repo(issue.target);
       await removeWorktrees(issue.target);
       const head = await resolveCommit(repo, `refs/heads/${workspace.branch}`);
+      const covered = await findCover(repo, workspace.prepared(issue.target).base, head, issue);
+      if (covered.state === 'fixed') {
+        return { fixed: false, reason: 'An earlier fix of the same rule already changed the flagged name.', coveredBy: covered.cover };
+      }
       // A new name each time, so a process left over from a crash cannot write into this one.
       const path = join(workspace.folder(issue.target), `fix-${issue.key}-${Date.now()}`);
       const tree = await addWorktree(repo, path, head);

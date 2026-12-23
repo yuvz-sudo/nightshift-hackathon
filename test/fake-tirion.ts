@@ -8,7 +8,7 @@ import { readLedger } from './fakes.ts';
 
 export type Behaviour =
   | 'fix' | 'break' | 'nosonar' | 'secret' | 'outside' | 'nothing'
-  | 'crash' | 'garbage' | 'hang' | 'lost' | 'refused' | 'limit' | 'denied'
+  | 'incomplete' | 'crash' | 'garbage' | 'hang' | 'lost' | 'refused' | 'limit' | 'denied'
   | { readonly from: string; readonly to: string };
 
 export interface Launch {
@@ -64,6 +64,12 @@ if (import.meta.main) {
     case 'secret': replaceCode(`${code} // ${FAKE_SECRET}`); break;
     case 'outside': writeFileSync(join(args[args.indexOf('--cd') + 1]!, 'README.md'), 'changed\n'); break;
     case 'nothing': break;
+    case 'incomplete':
+      replaceCode('half an edit');
+      console.error('warning: the model did not produce a usable result');
+      writeFileSync(1, JSON.stringify({ exit_code: 1, exit_classification: 'incomplete', outcome: { status: 'incomplete', reason: 'recovery_exhausted' } }));
+      process.exit(1);
+      break;
     case 'crash': finish(1, 'failure', 'internal error'); break;
     case 'garbage': console.log('not json'); process.exit(0); break;
     case 'lost': replaceCode('half an edit'); process.exit(75); break;

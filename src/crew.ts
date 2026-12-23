@@ -169,6 +169,7 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
           outcome = { fixed: false, reason: `The fixer failed: ${messageOf(error)}` };
         }
         if (outcome.fixed) move(key, 'verifying');
+        else if (outcome.coveredBy) move(key, 'already_fixed', { reason: outcome.reason, coveredBy: outcome.coveredBy });
         else move(key, 'rejected', { reason: outcome.reason });
         break;
       }

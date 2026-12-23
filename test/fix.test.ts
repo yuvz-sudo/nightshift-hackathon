@@ -14,6 +14,7 @@ import type { FixerConfig } from '../src/fixer.ts';
 import { looksLikeSecret, redactSecrets } from '../src/secrets.ts';
 import { StateStore, type Issue } from '../src/state.ts';
 import type { Target } from '../src/targets.ts';
+import { Workspace } from '../src/workspace.ts';
 import { FAKE_SECRET, type Behaviour, type Launch } from './fake-tirion.ts';
 import { fakeAgents, fakeIssue, readLedger } from './fakes.ts';
 import { realAgents } from './real-agents.ts';
@@ -161,7 +162,7 @@ test('accepted fixes become one commit each on the integration branch, and the c
   for (const name of launch!.envNames) assert.ok(!/SONAR|CREW|TOKEN|KEY/.test(name), name);
   assert.equal(launch!.args[launch!.args.indexOf('--access') + 1], 'workspace');
   const allowed = launch!.args.filter((_, index, args) => args[index - 1] === '--allow-tool');
-  assert.deepEqual(allowed, ['read_slice', 'grep', 'glob', 'apply_patch', 'write_file']);
+  assert.deepEqual(allowed, ['read_slice', 'grep', 'glob', 'apply_patch', 'write_file', 'resolve_edit_failure']);
   const settings = readFileSync(join(runDir, 'work', 'tirion-home', 'config', 'user-settings.toml'), 'utf8');
   for (const path of [realpathSync(repo), join(runDir, 'work', 'one', 'checks'), '/usr']) {
     for (const tool of ['Read', 'Search', 'Edit']) assert.ok(settings.includes(`"${tool}(${path}/**)"`), `${tool} ${path}`);
@@ -229,10 +230,59 @@ for (const [behaviour, reason] of [
 
 test('an issue whose code is gone and needs no change is "already fixed"', async (t) => {
   // Issue 2 flags the same line as issue 1, which is fixed first.
-  const { run } = await scenario(t, { issues: [numberedIssue(1), { ...numberedIssue(2), startLine: 1, endLine: 1 }], script: { 2: ['nothing'] } });
+  const { run, launches } = await scenario(t, { issues: [numberedIssue(1), { ...numberedIssue(2), startLine: 1, endLine: 1 }], script: { 2: ['nothing'] } });
   const { state, statuses } = await run();
+  assert.deepEqual(statuses, ['accepted', 'already_fixed']);
+  assert.deepEqual(state.issues[1]!.coveredBy, { commit: state.issues[0]!.commit, issue: 'ISSUE-1' });
+  assert.equal(launches().length, 2, 'without a flagged name, a changed line is no proof, so the fixer looks');
+});
+
+/** Flags the word `bad` in one line of SOURCE, as SonarQube flags a name. */
+const namedIssue = (n: number, line: number): Issue => ({ ...numberedIssue(n), startLine: line, endLine: line, startColumn: 23, endColumn: 26 });
+
+test('one fix that covers other issues is recorded for each of them, without starting Tirion', async (t) => {
+  const { run, launches } = await scenario(t, {
+    issues: [namedIssue(1, 1), namedIssue(2, 2), namedIssue(3, 3), namedIssue(4, 1)],
+    script: { 1: [{ from: "'bad 1';\nexport const value2 = 'bad 2'", to: "'good 1';\nexport const value2 = 'good 2'" }] },
+  });
+  const { state, statuses, commits } = await run();
+  assert.deepEqual(statuses, ['accepted', 'already_fixed', 'accepted', 'already_fixed']);
+  for (const index of [1, 3]) assert.deepEqual(state.issues[index]!.coveredBy, { commit: state.issues[0]!.commit, issue: 'ISSUE-1' });
+  assert.deepEqual(launches().map((launch) => launch.message), ['Fake ISSUE-1', 'Fake ISSUE-3']);
+  assert.equal(commits.length, 2);
+});
+
+test('an issue that is still in a changed line is not "already fixed"', async (t) => {
+  const { run, launches } = await scenario(t, {
+    files: { 'src/a.js': "export const pair = ['bad', 'bad'];\n" },
+    issues: [{ ...namedIssue(1, 1), startColumn: 22, endColumn: 25 }, { ...namedIssue(2, 1), startColumn: 29, endColumn: 32 }],
+    script: { 1: [{ from: "'bad'", to: "'good'" }], 2: [{ from: "'bad'", to: "'good'" }] },
+  });
+  const { statuses, source } = await run();
+  assert.deepEqual(statuses, ['accepted', 'accepted']);
+  assert.equal(launches().length, 2);
+  assert.match(source, /\['good', 'good'\]/);
+});
+
+test('a run that Tirion ended incomplete is logged with its cause and tried once more', async (t) => {
+  const { run, launches } = await scenario(t, { issues: [numberedIssue(1), numberedIssue(2)], script: { 1: ['incomplete', 'fix'], 2: ['incomplete', 'incomplete'] } });
+  const { state, statuses, events, source } = await run();
   assert.deepEqual(statuses, ['accepted', 'rejected']);
-  assert.equal(state.issues[1]!.reason, 'already fixed');
+  assert.deepEqual(state.issues.map((issue) => issue.attempts), [1, 1]);
+  assert.equal(launches().length, 4);
+  assert.ok(!source.includes('half an edit'));
+  assert.match(state.issues[1]!.reason!, /exit code 1: incomplete: recovery_exhausted; warning: the model did not produce a usable result/);
+  const finished = events.find((event) => event.event === 'tirion.finished')!;
+  assert.equal(finished.classification, 'incomplete');
+  assert.equal(finished.outcome, 'incomplete: recovery_exhausted');
+});
+
+test('issue keys that differ only in case keep their own diffs', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'nightshift-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = new Workspace(root, []);
+  const paths = ['KEY-UH', 'KEY-Uh', 'KEY-uh'].map((key) => workspace.patchPath(key, 1).toLowerCase());
+  assert.equal(new Set(paths).size, 3);
 });
 
 // --- Limits and outages
@@ -337,7 +387,7 @@ test('in code no test runs, only the mechanical change is accepted, and it is no
     },
   });
   const { state, statuses, branch } = await run();
-  assert.deepEqual(statuses, ['rejected', 'accepted', 'rejected']);
+  assert.deepEqual(statuses, ['rejected', 'accepted', 'already_fixed']);
   assert.match(state.issues[0]!.reason!, /^not covered by tests: src\/a\.js line 5\. /);
   assert.equal(state.issues[1]!.attempts, 2, 'the lookalike was sent back');
   assert.equal(state.issues[1]!.evidence, 'accepted as mechanical, not covered by tests');

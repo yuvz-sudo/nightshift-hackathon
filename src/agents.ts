@@ -1,5 +1,5 @@
 import type { LogEvent } from './events.ts';
-import type { Issue, IssueRecord, Phase, RunState, SkippedIssue } from './state.ts';
+import type { Cover, Issue, IssueRecord, Phase, RunState, SkippedIssue } from './state.ts';
 
 export interface Plan {
   /** In the order they should be fixed. */
@@ -22,7 +22,10 @@ export interface IssueContext {
 }
 
 /** `fixed` only means there is a diff to judge. */
-export type FixOutcome = { readonly fixed: true } | { readonly fixed: false; readonly reason: string };
+export type FixOutcome =
+  | { readonly fixed: true }
+  /** With `coveredBy`, there was nothing left to fix. */
+  | { readonly fixed: false; readonly reason: string; readonly coveredBy?: Cover };
 
 export interface Fixer {
   /** Discards whatever an interrupted attempt left behind. Called before the issue is fixed again. */

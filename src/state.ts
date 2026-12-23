@@ -1,7 +1,15 @@
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-export type IssueStatus = 'queued' | 'fixing' | 'verifying' | 'accepted' | 'rejected';
+/** `already_fixed`: an earlier accepted fix of this run also dealt with this issue. */
+export type IssueStatus = 'queued' | 'fixing' | 'verifying' | 'accepted' | 'already_fixed' | 'rejected';
+
+/** The accepted fix that also dealt with another issue. */
+export interface Cover {
+  readonly commit: string;
+  /** The issue that commit was made for. */
+  readonly issue: string;
+}
 
 export interface Issue {
   readonly key: string;
@@ -13,6 +21,9 @@ export interface Issue {
   readonly file: string;
   readonly startLine?: number;
   readonly endLine?: number;
+  /** Where the flagged text starts in the first line and ends in the last, counted from 0. */
+  readonly startColumn?: number;
+  readonly endColumn?: number;
   readonly severity: string;
   readonly type: string;
   readonly effortMinutes?: number;
@@ -38,6 +49,8 @@ export interface IssueRecord extends Issue {
   sonarqube?: string;
   /** What the crew itself could show about the accepted fix. */
   evidence?: string;
+  /** Only with the status `already_fixed`. */
+  coveredBy?: Cover;
 }
 
 /** The first try and one retry. */
@@ -65,9 +78,10 @@ const newRecord = (issue: Issue): IssueRecord => ({
 
 const MOVES: Record<IssueStatus, readonly IssueStatus[]> = {
   queued: ['fixing'],
-  fixing: ['verifying', 'rejected'],
+  fixing: ['verifying', 'already_fixed', 'rejected'],
   verifying: ['accepted', 'rejected', 'fixing'],
   accepted: [],
+  already_fixed: [],
   rejected: [],
 };
 
@@ -186,7 +200,7 @@ export class StateStore {
     return issue;
   }
 
-  move(key: string, to: IssueStatus, details: Pick<IssueRecord, 'reason' | 'commit' | 'sonarqube' | 'evidence'> = {}): void {
+  move(key: string, to: IssueStatus, details: Pick<IssueRecord, 'reason' | 'commit' | 'sonarqube' | 'evidence' | 'coveredBy'> = {}): void {
     const issue = this.issue(key);
     if (!MOVES[issue.status].includes(to)) {
       throw new Error(`Issue ${key} cannot move from ${issue.status} to ${to}.`);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import type { Coverage } from './coverage.ts';
@@ -61,7 +62,9 @@ export class Workspace {
 
   /** The fixer's diff of one attempt. It stays after a rejection. */
   patchPath(key: string, attempt: number): string {
-    return join(this.runDir, 'diffs', `${key}.${attempt}.patch`);
+    // Keys can differ only in case, which file names on a Mac do not tell apart.
+    const name = key === key.toUpperCase() ? key : `${key}-${createHash('sha256').update(key).digest('hex').slice(0, 8)}`;
+    return join(this.runDir, 'diffs', `${name}.${attempt}.patch`);
   }
 
   /** What the checks run in one state of the code, named by its git tree. */

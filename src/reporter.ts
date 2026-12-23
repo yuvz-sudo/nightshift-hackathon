@@ -68,6 +68,7 @@ function collect({ state, events, unreadable }: Facts) {
   const named = (event: string) => events.filter((entry) => entry.event === event);
   const accepted = state.issues.filter((issue) => issue.status === 'accepted');
   const rejected = state.issues.filter((issue) => issue.status === 'rejected');
+  const alreadyFixed = state.issues.filter((issue) => issue.status === 'already_fixed');
   const mechanical = accepted.filter(isMechanicalFix);
   const baselines = named('target.baseline');
   const checksOf = (baseline: LoggedEvent) => (Array.isArray(baseline.checks) ? (baseline.checks as Record<string, unknown>[]) : []);
@@ -96,7 +97,7 @@ function collect({ state, events, unreadable }: Facts) {
   const fallbacks = named('planner.fallback').length;
   add(fallbacks > 0, `The planner's model gave no usable answer ${count(fallbacks, 'time')}. A fixed order was used instead.`);
   add(unreadable > 0, `${count(unreadable, 'line')} of the log cannot be read, probably cut off by a crash.`);
-  return { named, accepted, rejected, mechanical, baselineFailures, withoutTests, problems, scans: named('watch.scanned').length };
+  return { named, accepted, alreadyFixed, rejected, mechanical, baselineFailures, withoutTests, problems, scans: named('watch.scanned').length };
 }
 
 type Collected = ReturnType<typeof collect>;
@@ -132,13 +133,14 @@ function firstChecks(facts: Collected): string[] {
 
 function render(input: Facts, facts: Collected, summary: string): string {
   const { state, events, runName } = input;
-  const { accepted, rejected, mechanical, baselineFailures, withoutTests, problems, scans, named } = facts;
+  const { accepted, alreadyFixed, rejected, mechanical, baselineFailures, withoutTests, problems, scans, named } = facts;
   const time = measure(events);
   const average = state.issues.length === 0 ? 'no issue was tried' : duration(state.issues.reduce((total, issue) => total + spentOn(issue), 0) / state.issues.length);
   const reviewOf = (issue: IssueRecord) => {
     const reason = named('review.finished').findLast((event) => event.issue === issue.key)?.reason;
     return typeof reason === 'string' ? reason : 'none recorded';
   };
+  const coveredWith = ({ key }: IssueRecord) => alreadyFixed.filter((issue) => issue.coveredBy?.issue === key);
   const list = (items: readonly string[], none: string) => (items.length > 0 ? items.map((item) => `- ${item}`).join('\n') : none);
 
   const sections: (readonly [string, string])[] = [
@@ -149,6 +151,7 @@ function render(input: Facts, facts: Collected, summary: string): string {
       'The night in numbers',
       table(['', ''], [
         ['Accepted', `${accepted.length} (${accepted.length - mechanical.length} run by tests, ${mechanical.length} mechanical and not covered by tests)`],
+        ['Already fixed by one of these', String(alreadyFixed.length)],
         ['Rejected', String(rejected.length)],
         ['Skipped without trying', String(state.skipped.length)],
         ['Average time per issue tried', average],
@@ -170,8 +173,13 @@ function render(input: Facts, facts: Collected, summary: string): string {
           `  - Evidence: ${plain(issue.evidence ?? 'none recorded')}. Checks passed: ${plain(checksPassed(facts, issue))}.`,
           `  - SonarQube: ${plain(issue.sonarqube ?? NOT_CONFIRMED)}`,
           `  - The reviewing model's reason: ${plain(reviewOf(issue))}`,
+          ...(coveredWith(issue).length > 0 ? [`  - Also fixed ${count(coveredWith(issue).length, 'other issue')}: ${coveredWith(issue).map(place).join(', ')}`] : []),
           `  - ${count(issue.attempts, 'attempt')}, ${duration(spentOn(issue))}`,
         ].join('\n')).join('\n')}`).join('\n\n'),
+    ],
+    [
+      'Already fixed',
+      list(alreadyFixed.map((issue) => `**${plain(issue.rule)}** in ${place(issue)} (${plain(issue.target)}), by commit ${code(issue.coveredBy?.commit ?? 'unknown')} for issue ${code(issue.coveredBy?.issue ?? 'unknown')}: ${plain(issue.reason ?? 'no reason recorded')}`), 'None.'),
     ],
     [
       'Rejected fixes',

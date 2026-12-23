@@ -56,6 +56,8 @@ function parseIssue(raw: unknown, projectKey: string): Issue {
     file: component.startsWith(`${projectKey}:`) ? component.slice(projectKey.length + 1) : '',
     ...(typeof startLine === 'number' ? { startLine } : {}),
     ...(typeof endLine === 'number' ? { endLine } : {}),
+    ...(typeof range.startOffset === 'number' ? { startColumn: range.startOffset } : {}),
+    ...(typeof range.endOffset === 'number' ? { endColumn: range.endOffset } : {}),
     severity: text('severity'),
     type: text('type'),
     ...(effortMinutes === undefined ? {} : { effortMinutes }),

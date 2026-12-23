@@ -174,6 +174,28 @@ export async function findIssueCommit(repo: string, base: string, branch: string
   return undefined;
 }
 
+export interface ListedCommit {
+  readonly commit: string;
+  /** The issue it fixes. */
+  readonly key: string;
+  readonly subject: string;
+}
+
+/** The crew's fixes between two commits, oldest first. With `path`, only those that changed that file. */
+export async function listFixCommits(repo: string, base: string, head: string, path?: string): Promise<ListedCommit[]> {
+  const format = `--format=%H%x1f%(trailers:key=${ISSUE_TRAILER},valueonly)%x1f%s`;
+  const log = await git(['--literal-pathspecs', '-C', repo, 'log', '--reverse', '-z', format, `${base}..${head}`, ...(path === undefined ? [] : ['--', path])]);
+  return log.split('\0').filter(Boolean).flatMap((entry) => {
+    const [commit = '', key = '', subject = ''] = entry.split('\x1f').map((part) => part.trim());
+    return key === '' ? [] : [{ commit, key, subject }];
+  });
+}
+
+/** What changed in one file between two commits, without context lines. */
+export function diffFile(repo: string, from: string, to: string, path: string): Promise<string> {
+  return git(['--literal-pathspecs', '-C', repo, 'diff-tree', '-r', '-p', '-U0', '--no-renames', '--no-ext-diff', '--no-textconv', from, to, '--', path]);
+}
+
 export interface FixCommit {
   readonly branch: string;
   readonly parent: string;

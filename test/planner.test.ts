@@ -68,6 +68,8 @@ test('every page is read and the fields the fixer needs are kept', async (t) => 
     file: 'web/src/App.tsx',
     startLine: 45,
     endLine: 47,
+    startColumn: 8,
+    endColumn: 81,
     severity: 'MAJOR',
     type: 'BUG',
     effortMinutes: 2,
