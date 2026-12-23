@@ -1,6 +1,8 @@
 // Runs the real fixer and verifier with a stand-in for Tirion, for tests that kill the crew.
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+// It reads its setup from standard input, so no path comes from the command line.
+import { writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { json } from 'node:stream/consumers';
 import { runCrew } from '../src/crew.ts';
 import type { Issue } from '../src/state.ts';
 import type { Target } from '../src/targets.ts';
@@ -16,7 +18,7 @@ export interface ChildSetup {
 }
 
 if (import.meta.main) {
-  const setup = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as ChildSetup;
+  const setup = (await json(process.stdin)) as ChildSetup;
   const { control, runsDir, issues } = setup;
   await runCrew({
     runsDir,

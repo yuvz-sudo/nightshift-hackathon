@@ -1,4 +1,5 @@
 import { agent, createOllamaChatProvider, createOmega, createProviderFromModel, type ModelProvider, type OmegaApp, type OmegaStructuredOutputSpec } from '@future-agi/omega-core';
+import { withoutTrailingSlashes } from './text.ts';
 
 /** Ends an answer that never stops. */
 const MODEL_TIMEOUT_MS = 10 * 60 * 1000;
@@ -21,7 +22,7 @@ function createProvider({ model, env }: ModelConfig): ModelProvider {
   return createOllamaChatProvider({
     id: model,
     model: model.slice('ollama:'.length),
-    baseUrl: (host.includes('://') ? host : `http://${host}`).replace(/\/+$/, ''),
+    baseUrl: withoutTrailingSlashes(host.includes('://') ? host : `http://${host}`),
     ...(apiKey ? { apiKey } : {}),
     numCtx: OLLAMA_CONTEXT_TOKENS,
     nativeStructuredOutput: true,

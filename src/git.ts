@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { programPath } from './programs.ts';
 
 const run = promisify(execFile);
 
@@ -47,7 +48,7 @@ export interface Worktree {
 
 export async function git(args: readonly string[], cwd?: string): Promise<string> {
   try {
-    const { stdout } = await run('git', [...SAFE_CONFIG, ...args], {
+    const { stdout } = await run(programPath('git'), [...SAFE_CONFIG, ...args], {
       cwd,
       maxBuffer: 64 * 1024 * 1024,
       env: { PATH: process.env.PATH, HOME: process.env.HOME, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },

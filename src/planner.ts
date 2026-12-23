@@ -142,7 +142,9 @@ async function planTarget(app: OmegaApp, candidates: readonly Issue[], log: LogE
 export function createPlanner(config: PlannerConfig): Planner {
   const app = createAgentApp('planner', INSTRUCTIONS, OUTPUT, config);
   return {
-    async plan(log, { seen, queued } = { seen: new Set(), queued: 0 }): Promise<Plan> {
+    async plan(log, known): Promise<Plan> {
+      const seen = known?.seen ?? new Set<string>();
+      const queued = known?.queued ?? 0;
       const ordered: Issue[] = [];
       const skipped: SkippedIssue[] = [];
       const unreadable: string[] = [];

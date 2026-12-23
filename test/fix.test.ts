@@ -411,11 +411,10 @@ process.exitCode = 1;
 async function killAt(t: TestContext, hang: 'hang-fixer' | 'hang-check' | 'hang-after-commit') {
   const setupResult = await scenario(t, { issues: [numberedIssue(1), numberedIssue(2)] });
   const { control, setup, inspect } = setupResult;
-  const setupPath = join(control, 'setup.json');
-  writeFileSync(setupPath, JSON.stringify(setup));
   writeFileSync(join(control, hang), '');
   const start = () => {
-    const child = spawn(process.execPath, [join(import.meta.dirname, 'real-crew-child.ts'), setupPath], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(process.execPath, [join(import.meta.dirname, 'real-crew-child.ts')], { stdio: ['pipe', 'ignore', 'pipe'] });
+    child.stdin.end(JSON.stringify(setup));
     t.after(() => child.kill('SIGKILL'));
     let stderr = '';
     child.stderr.on('data', (chunk) => (stderr += String(chunk)));

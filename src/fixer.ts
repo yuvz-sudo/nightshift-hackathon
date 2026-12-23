@@ -7,6 +7,7 @@ import type { FixOutcome, Fixer, IssueContext } from './agents.ts';
 import { GUARD_PATH } from './commands.ts';
 import { changedLines } from './evidence.ts';
 import { addWorktree, diffWorktree, listWorktrees, readFileAt, removeWorktree, resetWorktree, resolveCommit, type Worktree } from './git.ts';
+import { programPath } from './programs.ts';
 import { looksLikeSecret, redactSecrets } from './secrets.ts';
 import { writeFileAtomic, type IssueRecord } from './state.ts';
 import { TargetUnusableError } from './targets.ts';
@@ -127,7 +128,7 @@ function readEnd(stdout: string, exitCode: number, timedOut: boolean, durationMs
 }
 
 export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
-  const command = config.command ?? ['tirion'];
+  const command = config.command ?? [programPath('tirion')];
   const secrets = config.knownSecrets ?? [];
   const tirionHome = join(workspace.workDir, 'tirion-home');
   const env = { TIRION_HOME: tirionHome, USER: process.env.USER ?? '', LANG: process.env.LANG ?? 'en_US.UTF-8' };

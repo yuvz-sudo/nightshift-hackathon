@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runCrew } from '../src/crew.ts';
 import { StateStore, writeJsonAtomic } from '../src/state.ts';
+import type { FakeCrewSetup } from './crew-child.ts';
 import { fakeAgents, fakeIssue, readLedger } from './fakes.ts';
 
 function workspace(t: TestContext) {
@@ -22,10 +23,11 @@ function onlyRun(runsDir: string): string {
   return join(runsDir, runs[0]!.name);
 }
 
-function startChild(t: TestContext, args: string[]) {
-  const child = spawn(process.execPath, [join(import.meta.dirname, 'crew-child.ts'), ...args], {
-    stdio: ['ignore', 'ignore', 'pipe'],
+function startChild(t: TestContext, setup: FakeCrewSetup) {
+  const child = spawn(process.execPath, [join(import.meta.dirname, 'crew-child.ts')], {
+    stdio: ['pipe', 'ignore', 'pipe'],
   });
+  child.stdin.end(JSON.stringify(setup));
   t.after(() => child.kill('SIGKILL'));
   let stderr = '';
   child.stderr.on('data', (chunk) => (stderr += String(chunk)));
@@ -45,7 +47,7 @@ async function waitFor(condition: () => boolean, describe: () => string): Promis
 async function killAndRestart(t: TestContext, hangAt: string, statusAtKill: string) {
   const { runsDir, ledger } = workspace(t);
 
-  const first = startChild(t, [runsDir, ledger, hangAt]);
+  const first = startChild(t, { runsDir, ledger, hangAt });
   await waitFor(() => readLedger(ledger).includes(hangAt), () => `never reached ${hangAt}. ${first.stderr()}`);
   // Wait for a heartbeat too, so the log shows the process was alive while it was stuck.
   const eventsPath = () => join(onlyRun(runsDir), 'events.jsonl');
@@ -60,7 +62,7 @@ async function killAndRestart(t: TestContext, hangAt: string, statusAtKill: stri
   assert.ok(existsSync(join(runDir, 'checkpoint.json')));
   const logAtKill = readFileSync(eventsPath(), 'utf8');
 
-  const second = startChild(t, [runsDir, ledger]);
+  const second = startChild(t, { runsDir, ledger });
   const [code] = await second.exited;
   assert.equal(code, 0, second.stderr());
 

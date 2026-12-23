@@ -11,6 +11,7 @@ import { watchMs } from '../src/config.ts';
 import { runCrew } from '../src/crew.ts';
 import { StateStore } from '../src/state.ts';
 import { measure, readEvents } from '../src/timeline.ts';
+import type { FakeCrewSetup } from './crew-child.ts';
 import { fakeAgents, fakeIssue, readLedger } from './fakes.ts';
 
 function workspace(t: TestContext) {
@@ -65,7 +66,8 @@ test('while watching, new issues are worked on once and a failed scan does not e
 test('killed while watching: the restart watches on until the same end and repeats nothing', async (t) => {
   const { runsDir, ledger } = workspace(t);
   const start = (watch: number) => {
-    const child = spawn(process.execPath, [join(import.meta.dirname, 'crew-child.ts'), runsDir, ledger, '', String(watch)], { stdio: ['ignore', 'ignore', 'inherit'] });
+    const child = spawn(process.execPath, [join(import.meta.dirname, 'crew-child.ts')], { stdio: ['pipe', 'ignore', 'inherit'] });
+    child.stdin.end(JSON.stringify({ runsDir, ledger, watchMs: watch } satisfies FakeCrewSetup));
     t.after(() => child.kill('SIGKILL'));
     return { child, exited: once(child, 'exit') };
   };

@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { LogEvent } from './events.ts';
 import type { Issue } from './state.ts';
+import { withoutTrailingSlashes } from './text.ts';
 
 /** The API's own limits: page size, and results reachable by paging. */
 const PAGE_SIZE = 500;
@@ -85,7 +86,7 @@ function networkErrorCode(error: unknown): string {
 
 async function getJson(config: SonarConfig, path: string, params: Record<string, string>, projectKey: string, log: LogEvent): Promise<Json> {
   const { token, retryDelaysMs = RETRY_DELAYS_MS } = config;
-  const url = `${config.url.replace(/\/+$/, '')}/${path}?${new URLSearchParams(params).toString()}`;
+  const url = `${withoutTrailingSlashes(config.url)}/${path}?${new URLSearchParams(params).toString()}`;
   for (let attempt = 0; ; attempt++) {
     let problem: string;
     try {

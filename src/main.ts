@@ -4,14 +4,16 @@ import { fixerConfig, knownSecrets, loadTargets, plannerConfig, reviewerModel, w
 import { runCrew } from './crew.ts';
 import { createFixer } from './fixer.ts';
 import { createPlanner } from './planner.ts';
+import { programPath } from './programs.ts';
 import { createReporter } from './reporter.ts';
 import { createVerifier } from './verifier.ts';
 import { Workspace } from './workspace.ts';
 
 /** Without Tirion every issue would be rejected, so the run does not start. */
 function requireTirion(): void {
+  const tirion = programPath('tirion');
   try {
-    execFileSync('tirion', ['--version'], { stdio: 'ignore' });
+    execFileSync(tirion, ['--version'], { stdio: 'ignore' });
   } catch (error) {
     throw new Error('Tirion cannot be started. Check that `tirion --version` works.', { cause: error });
   }
