@@ -1,6 +1,9 @@
-# Nightshift
+# Alibi
 
-**An overnight crew that clears a SonarQube backlog, and has to prove every change before it is merged.**
+**Every overnight code change needs one.**
+
+Alibi is an overnight crew that clears a SonarQube backlog, and has to prove every change before it is merged.
+The code, branches and logs still use its working name, Nightshift.
 
 Built with [Tirion](https://www.sonarsource.com/) and run on [Omega](https://github.com/future-agi/omega) for the WeMakeDevs Night Shift hackathon.
 
