@@ -17,7 +17,15 @@ export const GITHUB_DELAYS_MS: readonly number[] = [10_000, 30_000, 60_000, 120_
 
 const run = promisify(execFile);
 
-export const isOwned = (repository: string) => repository.startsWith(`${OWNER}/`) && /^[\w.-]*\w[\w.-]*$/.test(repository.slice(OWNER.length + 1));
+const WORD_CHARACTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_';
+
+/** The name may have letters, digits, `_`, `.` and `-`, but not only dots and dashes: `..` would lead to another path. */
+export function isOwned(repository: string): boolean {
+  if (!repository.startsWith(`${OWNER}/`)) return false;
+  const name = [...repository.slice(OWNER.length + 1)];
+  const isWord = (character: string) => WORD_CHARACTERS.includes(character);
+  return name.some(isWord) && name.every((character) => isWord(character) || character === '.' || character === '-');
+}
 
 /** Called again right before every command, not only when the settings are read. */
 export function assertOwned(repository: string): void {

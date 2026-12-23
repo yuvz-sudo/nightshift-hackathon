@@ -11,6 +11,7 @@ import { reviewerModel } from '../src/config.ts';
 import { runCrew } from '../src/crew.ts';
 import { findViolation, parseJunit } from '../src/evidence.ts';
 import type { FixerConfig } from '../src/fixer.ts';
+import { programPath } from '../src/programs.ts';
 import { looksLikeSecret, redactSecrets } from '../src/secrets.ts';
 import { StateStore, type Issue } from '../src/state.ts';
 import type { Target } from '../src/targets.ts';
@@ -42,11 +43,11 @@ if (source.includes('good') && existsSync(control + '/hang-check')) {
 `;
 
 function git(repo: string, ...args: string[]): string {
-  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  return execFileSync(programPath('git'), ['-C', repo, ...args], { encoding: 'utf8' }).trim();
 }
 
 function createRepo(path: string, files: Record<string, string>): void {
-  execFileSync('git', ['init', '-q', '-b', 'main', path]);
+  execFileSync(programPath('git'), ['init', '-q', '-b', 'main', path]);
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(join(path, name, '..'), { recursive: true });
     writeFileSync(join(path, name), content);

@@ -10,6 +10,7 @@ import type { Agents } from '../src/agents.ts';
 import { loadTargets } from '../src/config.ts';
 import { runCrew } from '../src/crew.ts';
 import { assertOwned, createGitHub } from '../src/github.ts';
+import { programPath } from '../src/programs.ts';
 import { createReporter } from '../src/reporter.ts';
 import { StateStore, type Issue } from '../src/state.ts';
 import { parseTargets, type Target } from '../src/targets.ts';
@@ -29,7 +30,7 @@ const SOURCE = Array.from({ length: 12 }, (_, index) => `export const value${ind
 const numberedIssue = (n: number): Issue => ({ ...fakeIssue(`ISSUE-${n}`), target: 'one', file: 'src/a.js', startLine: 2 * n - 1, endLine: 2 * n - 1 });
 
 function git(repo: string, ...args: string[]): string {
-  return execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], { encoding: 'utf8' }).trim();
+  return execFileSync(programPath('git'), ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], { encoding: 'utf8' }).trim();
 }
 
 /** What the fake SonarQube says about one pull request. */
@@ -60,14 +61,14 @@ async function scenario(t: TestContext, options: Options = {}) {
   writeFileSync(join(control, 'script.json'), JSON.stringify(Object.fromEntries(Object.entries(options.script ?? {}).map(([n, steps]) => [`Fake ISSUE-${n}`, steps]))));
 
   const clone = join(root, 'clone');
-  execFileSync('git', ['init', '-q', '-b', 'main', clone]);
+  execFileSync(programPath('git'), ['init', '-q', '-b', 'main', clone]);
   mkdirSync(join(clone, 'src'));
   writeFileSync(join(clone, 'src', 'a.js'), SOURCE);
   writeFileSync(join(clone, 'check.mjs'), "import './src/a.js';\n");
   git(clone, 'add', '-A');
   git(clone, 'commit', '-qm', 'base');
   const remote = remotePath(control, REPOSITORY);
-  execFileSync('git', ['clone', '-q', '--bare', clone, remote]);
+  execFileSync(programPath('git'), ['clone', '-q', '--bare', clone, remote]);
   const base = git(clone, 'rev-parse', 'main');
   // Pushes must never follow the clone's own remote, which could be the original project.
   git(clone, 'remote', 'add', 'origin', 'https://original.invalid/project.git');
@@ -261,7 +262,7 @@ test('a short outage of GitHub is waited out', async (t) => {
 // --- Whose repositories
 
 test('a repository with another owner is refused before anything is sent', async (t) => {
-  const others = ['validatorjs/validator.js', 'NaturalIntelligence/fast-xml-parser', 'yuvz-sudo-x/one', 'Yuvz-sudo/one', 'yuvz-sudo/../validatorjs/validator.js', 'yuvz-sudo/..', 'yuvz-sudo/', 'yuvz-sudo/one?x', ''];
+  const others = ['validatorjs/validator.js', 'NaturalIntelligence/fast-xml-parser', 'yuvz-sudo-x/one', 'Yuvz-sudo/one', 'yuvz-sudo/../validatorjs/validator.js', 'yuvz-sudo/..', 'yuvz-sudo/', 'yuvz-sudo/one?x', 'yuvz-sudo/.-', 'yuvz-sudo/one/two', 'yuvz-sudo/one\n', 'yuvz-sudo/öne', 'yuvz-sudo', ''];
   const { control, clone, base, run } = await scenario(t, { repository: 'validatorjs/one' });
   const github = createGitHub({ command: [process.execPath, join(import.meta.dirname, 'fake-gh.ts'), control], remoteUrl: () => remotePath(control, REPOSITORY) });
   const [target] = loadTargets();
@@ -283,7 +284,7 @@ test('a repository with another owner is refused before anything is sent', async
   assert.match(state.skipped[0]!.reason, /only repositories of yuvz-sudo/);
   assert.equal(readCalls(control).length, 0);
   assert.equal(branchHead(control, REPOSITORY, 'nightshift/x'), undefined);
-  assert.doesNotThrow(() => assertOwned('yuvz-sudo/validator.js'));
+  for (const name of ['validator.js', 'Paytm-Hackathon', '_', '.a', '-9-']) assert.doesNotThrow(() => assertOwned(`yuvz-sudo/${name}`), name);
 });
 
 test('the default branch is never pushed to, and a clone that redirects addresses is refused', async (t) => {

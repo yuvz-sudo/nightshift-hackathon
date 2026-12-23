@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { programPath } from '../src/programs.ts';
 import { readLedger } from './fakes.ts';
 
 export interface FakePull {
@@ -22,7 +23,7 @@ export const readPulls = (control: string): FakePull[] => (existsSync(join(contr
 export const readCalls = (control: string) => readLedger(join(control, 'gh.jsonl')).map((line) => JSON.parse(line) as { args: string[] });
 
 function git(repository: string, ...args: string[]): string {
-  return execFileSync('git', ['-C', repository, '-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  return execFileSync(programPath('git'), ['-C', repository, '-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 }
 
 export function branchHead(control: string, repository: string, branch: string): string | undefined {
