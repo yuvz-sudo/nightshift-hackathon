@@ -131,11 +131,76 @@ function parseBody(body: string): Json {
   return value;
 }
 
-/** Every open issue of one project. */
+/** Every open issue on the default branch of one project. */
 export async function fetchOpenIssues(config: SonarConfig, projectKey: string, log: LogEvent): Promise<Issue[]> {
   // The issue search answers 200 with no issues for a project that does not exist. This call answers 404.
   await getJson(config, 'api/components/show', { component: projectKey }, projectKey, log);
+  return searchOpenIssues(config, projectKey, {}, log);
+}
 
+export interface PullRequestAnalysis {
+  /** The commit SonarQube analysed. It can be older than the branch. */
+  readonly commit: string;
+  /** SonarQube's own word, `OK` or `ERROR`. Anything else is no verdict. */
+  readonly gate: string;
+  readonly date: string;
+}
+
+/** The newest analysis of a pull request, or undefined when there is none yet. */
+export async function readPullRequestAnalysis(config: SonarConfig, projectKey: string, number: number, log: LogEvent): Promise<PullRequestAnalysis | undefined> {
+  const body = await getJson(config, 'api/project_pull_requests/list', { project: projectKey }, projectKey, log);
+  if (!Array.isArray(body.pullRequests)) throw new Error('SonarQube listed pull requests in an unexpected format.');
+  const entry = (body.pullRequests as unknown[]).filter(isObject).find(({ key }) => key === String(number));
+  const commit = isObject(entry?.commit) ? entry.commit.sha : undefined;
+  if (!entry || typeof commit !== 'string') return undefined;
+  const gate = isObject(entry.status) ? entry.status.qualityGateStatus : undefined;
+  return { commit, gate: typeof gate === 'string' ? gate : 'NONE', date: typeof entry.analysisDate === 'string' ? entry.analysisDate : '' };
+}
+
+export interface FailedCondition {
+  /** SonarQube's name for what was measured, such as `new_security_rating`. */
+  readonly metric: string;
+  readonly text: string;
+}
+
+/** Which conditions of the quality gate a pull request fails. */
+export async function readFailedConditions(config: SonarConfig, projectKey: string, number: number, log: LogEvent): Promise<FailedCondition[]> {
+  const { projectStatus } = await getJson(config, 'api/qualitygates/project_status', { projectKey, pullRequest: String(number) }, projectKey, log);
+  if (!isObject(projectStatus) || !Array.isArray(projectStatus.conditions)) throw new Error('SonarQube described the quality gate in an unexpected format.');
+  return (projectStatus.conditions as unknown[]).filter(isObject).filter(({ status }) => status === 'ERROR').map(({ metricKey, actualValue, errorThreshold }) => ({
+    metric: String(metricKey),
+    text: `${String(metricKey)} is ${String(actualValue)}, the limit is ${String(errorThreshold)}`,
+  }));
+}
+
+/** The open issues that a pull request adds. */
+export function fetchPullRequestIssues(config: SonarConfig, projectKey: string, number: number, log: LogEvent): Promise<Issue[]> {
+  return searchOpenIssues(config, projectKey, { pullRequest: String(number) }, log);
+}
+
+/** Whether SonarQube has analysed exactly this commit on the default branch. */
+export async function isAnalysed(config: SonarConfig, projectKey: string, commit: string, log: LogEvent): Promise<boolean> {
+  const body = await getJson(config, 'api/project_analyses/search', { project: projectKey, ps: '100' }, projectKey, log);
+  if (!Array.isArray(body.analyses)) throw new Error('SonarQube listed analyses in an unexpected format.');
+  return (body.analyses as unknown[]).some((analysis) => isObject(analysis) && analysis.revision === commit);
+}
+
+/** Which of these issues SonarQube reports as closed because the code was fixed. */
+export async function readClosedIssues(config: SonarConfig, projectKey: string, keys: readonly string[], log: LogEvent): Promise<Set<string>> {
+  const closed = new Set<string>();
+  const size = 50;
+  for (let start = 0; start < keys.length; start += size) {
+    const params = { componentKeys: projectKey, organization: config.organization, issues: keys.slice(start, start + size).join(','), ps: '100' };
+    const body = await getJson(config, 'api/issues/search', params, projectKey, log);
+    if (!Array.isArray(body.issues)) throw new Error('SonarQube answered the issue search in an unexpected format.');
+    for (const issue of (body.issues as unknown[]).filter(isObject)) {
+      if (typeof issue.key === 'string' && issue.issueStatus === 'FIXED') closed.add(issue.key);
+    }
+  }
+  return closed;
+}
+
+async function searchOpenIssues(config: SonarConfig, projectKey: string, filter: Record<string, string>, log: LogEvent): Promise<Issue[]> {
   const pageSize = config.pageSize ?? PAGE_SIZE;
   const issues = new Map<string, Issue>();
   for (let page = 1, total = Infinity; (page - 1) * pageSize < total; page++) {
@@ -146,6 +211,7 @@ export async function fetchOpenIssues(config: SonarConfig, projectKey: string, l
         componentKeys: projectKey,
         organization: config.organization,
         issueStatuses: 'OPEN,CONFIRMED',
+        ...filter,
         ps: String(pageSize),
         p: String(page),
       },

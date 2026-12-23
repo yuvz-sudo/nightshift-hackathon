@@ -146,6 +146,8 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
     },
 
     async fixer() {
+      // Not while an issue is in `verifying`: its commit can be on the branch before it counts as accepted.
+      if (!store.state.issues.some((issue) => issue.status === 'verifying')) await agents.publisher?.publishDue(store, logEvent);
       for (;;) {
         const issue = store.state.issues.find((candidate) => !isFinished(candidate));
         // An issue already in `verifying` was fixed before the interruption: it only needs verifying.
@@ -200,6 +202,7 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
           move(key, 'rejected', { reason });
         }
       }
+      await agents.publisher?.publishDue(store, logEvent);
       // Here and not in a step of its own, so that hours of watching use up no pass of the loop.
       await watch();
       return { remaining: remaining() };

@@ -1,13 +1,13 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { IssueContext, Verdict, Verifier } from './agents.ts';
+import type { FixRemover, IssueContext, TakeOutResult, Verdict, Verifier } from './agents.ts';
 import { runCommand, type CommandResult } from './commands.ts';
 import type { LogEvent } from './events.ts';
 import { hashOf, isPlaceRun, readPythonCoverage, readV8Coverage, type Coverage } from './coverage.ts';
 import { changedPlaces, findViolation, parseJunit } from './evidence.ts';
 import {
-  addWorktree, applyPatch, branchExists, commitTree, createBranch, findIssueCommit, listFiles, openWorktree, readFileAt, removeWorktree,
-  resetWorktree, resolveCommit, resolveTree, type ChangedFile, type Worktree,
+  addWorktree, applyPatch, branchExists, commitTakenOut, commitTree, createBranch, findIssueCommit, isTakenOut, listFiles, listFixCommits, openWorktree,
+  readFileAt, removeWorktree, resetWorktree, resolveCommit, resolveTree, revertCommits, type ChangedFile, type Worktree,
 } from './git.ts';
 import { isMechanical, mechanicalShape } from './mechanical.ts';
 import type { ModelConfig } from './model.ts';
@@ -43,6 +43,8 @@ export interface VerifierConfig extends ModelConfig {
   readonly confineChecks?: boolean;
   readonly outageDelaysMs?: readonly number[];
   readonly knownSecrets?: readonly string[];
+  /** Gets the newest commit of the default branch from GitHub into the clone. Without it, the clone's own is used. */
+  readonly fetchBase?: (clone: string, repository: string, branch: string, log: LogEvent) => Promise<string>;
 }
 
 interface CheckRun extends CommandResult {
@@ -60,7 +62,7 @@ function pathsWithoutTests(target: Target): string[] {
   return target.allowedPaths.filter((path) => !tested.some((other) => path.startsWith(other)));
 }
 
-export function createVerifier(workspace: Workspace, config: VerifierConfig): Verifier {
+export function createVerifier(workspace: Workspace, config: VerifierConfig): Verifier & FixRemover {
   const review = createReviewer({ model: config.reviewerModel ?? config.model, env: config.env }, config.outageDelaysMs ?? OUTAGE_DELAYS_MS);
   const confined = config.confineChecks ?? true;
   const ready = new Map<string, Worktree>();
@@ -160,7 +162,11 @@ export function createVerifier(workspace: Workspace, config: VerifierConfig): Ve
 
     log('target.preparing', { target: projectKey, branch: workspace.branch });
     if (!(await branchExists(repo, workspace.branch))) {
-      await createBranch(repo, workspace.branch, await resolveCommit(repo, `refs/heads/${target.defaultBranch}`));
+      // The clone's own branch can be behind, for example after the crew merged a pull request.
+      const start = config.fetchBase && target.repository !== undefined
+        ? await config.fetchBase(repo, target.repository, target.defaultBranch, log)
+        : await resolveCommit(repo, `refs/heads/${target.defaultBranch}`);
+      await createBranch(repo, workspace.branch, start);
     }
     // Nothing is committed on the branch before the baseline is saved.
     const base = await resolveCommit(repo, `refs/heads/${workspace.branch}`);
@@ -197,8 +203,8 @@ export function createVerifier(workspace: Workspace, config: VerifierConfig): Ve
     return `${broken.length} tests of "${check.name}" that passed before no longer pass, such as ${broken.slice(0, 5).join(', ')}: ${tail(now.output)}`;
   }
 
-  async function runChecks(tree: Worktree, target: Target, files: readonly string[], issue: IssueRecord, log: LogEvent): Promise<{ problem?: string; coverage: Coverage; rerun: readonly Check[] }> {
-    const baseline = workspace.prepared(issue.target).baseline;
+  async function runChecks(tree: Worktree, target: Target, files: readonly string[], about: Record<string, unknown>, log: LogEvent): Promise<{ problem?: string; coverage: Coverage; rerun: readonly Check[] }> {
+    const baseline = workspace.prepared(target.projectKey).baseline;
     const usable = target.checks.flatMap((check) => {
       const before = baseline.find((candidate) => candidate.name === check.name);
       return before?.passed && files.some((file) => covers(check, target, file)) ? [{ check, before }] : [];
@@ -211,7 +217,7 @@ export function createVerifier(workspace: Workspace, config: VerifierConfig): Ve
       const result = await runCheck(tree, target, check);
       runs.push(result.coverage);
       const problem = compare(check, before, result);
-      log('check.finished', { issue: issue.key, attempt: issue.attempts, check: check.name, passed: problem === undefined, durationMs: result.durationMs });
+      log('check.finished', { ...about, check: check.name, passed: problem === undefined, durationMs: result.durationMs });
       if (problem) return { problem, coverage: {}, rerun };
     }
     return { coverage: merge(runs), rerun };
@@ -272,7 +278,7 @@ export function createVerifier(workspace: Workspace, config: VerifierConfig): Ve
       const applied = await applyPatch(tree, head, patchPath);
       const violation = findViolation(applied.files, applied.patch, target.allowedPaths, config.knownSecrets);
       if (violation !== undefined) return { problem: violation };
-      const { problem, coverage, rerun } = await runChecks(tree, target, applied.files.map((file) => file.path), issue, context.log);
+      const { problem, coverage, rerun } = await runChecks(tree, target, applied.files.map((file) => file.path), { issue: issue.key, attempt: issue.attempts }, context.log);
       if (problem !== undefined) return { problem };
       const proof = await prove(tree, head, applied.patch, applied.files, before, coverage, issue);
       context.log('coverage.judged', { issue: issue.key, attempt: issue.attempts, ...proof });
@@ -303,5 +309,25 @@ export function createVerifier(workspace: Workspace, config: VerifierConfig): Ve
     return { accepted: true, commit, sonarqube: NOT_CONFIRMED, evidence: result.evidence };
   }
 
-  return { prepareTarget, verify };
+  async function takeOut(projectKey: string, head: string, keys: readonly string[], log: LogEvent): Promise<TakeOutResult> {
+    await prepareTarget(projectKey, log);
+    const target = workspace.target(projectKey);
+    const repo = workspace.repo(projectKey);
+    const tree = ready.get(projectKey)!;
+    const now = await resolveCommit(repo, `refs/heads/${workspace.branch}`);
+    if (now !== head) {
+      // The commit is the last thing done here, so finding it means the checks had passed.
+      return (await isTakenOut(repo, now, head, keys)) ? { head: now } : { problem: 'The integration branch is not where it was left.' };
+    }
+    const commits = (await listFixCommits(repo, workspace.prepared(projectKey).base, head)).filter(({ key }) => keys.includes(key)).map(({ commit }) => commit);
+    await resetWorktree(tree, head);
+    const reverted = commits.length === keys.length ? await revertCommits(tree, head, commits.toReversed()) : undefined;
+    if (!reverted) return { problem: 'A later fix changed the same lines, so the fixes cannot be taken out by themselves.' };
+    const { problem } = await runChecks(tree, target, reverted.files.map((file) => file.path), { takenOut: keys }, log);
+    if (problem !== undefined) return { problem: `Without the fixes, ${problem}` };
+    const message = `Take out ${keys.length === 1 ? 'a fix' : `${keys.length} fixes`} that SonarQube did not pass`;
+    return { head: await commitTakenOut(repo, { branch: workspace.branch, parent: head, tree: reverted.tree, keys, message }) };
+  }
+
+  return { prepareTarget, verify, takeOut };
 }

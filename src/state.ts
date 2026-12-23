@@ -56,6 +56,44 @@ export interface IssueRecord extends Issue {
 /** The first try and one retry. */
 export const MAX_ATTEMPTS = 2;
 
+/** What SonarQube said about exactly one pushed commit. */
+export interface GateCheck {
+  readonly commit: string;
+  readonly verdict: 'passed' | 'failed' | 'no result';
+  /** Why it failed, or why there is no result. */
+  readonly detail?: string;
+  /** The new issues SonarQube lists for the pull request. They do not always fail the gate. */
+  readonly newIssues: readonly string[];
+}
+
+/**
+ * One round of pushing a target's integration branch and having SonarQube judge it. `step` is what happens next,
+ * saved before it starts, so a restart repeats at most one step, and each looks first at what is already there.
+ */
+export interface Publication {
+  readonly id: number;
+  readonly target: string;
+  readonly repository: string;
+  readonly branch: string;
+  /** The keys of the accepted fixes in it. */
+  readonly issues: readonly string[];
+  readonly head: string;
+  readonly step: 'pushing' | 'opening' | 'checking' | 'repairing' | 'merging' | 'confirming' | 'finished';
+  /** When this step began. Its time limit counts from here, also after a restart. */
+  readonly since: string;
+  readonly checks: readonly GateCheck[];
+  readonly pullRequest?: { readonly number: number; readonly url: string };
+  /** Fixes that caused the failed gate and are to be taken out, or were. */
+  readonly takenOut?: readonly string[];
+  readonly mergeCommit?: string;
+  /** `stopped`: something other than SonarQube's verdict ended it. */
+  readonly outcome?: 'merged' | 'left for a person' | 'not passed' | 'stopped';
+  readonly reason?: string;
+  /** After the merge: which issues SonarQube reports as closed on the default branch, and which not. */
+  readonly closed?: readonly string[];
+  readonly notClosed?: readonly string[];
+}
+
 export interface RunState {
   status: 'running' | 'completed';
   planned: boolean;
@@ -67,6 +105,8 @@ export interface RunState {
   lastScanAt?: string;
   issues: IssueRecord[];
   skipped: SkippedIssue[];
+  /** Missing in runs from before pull requests. */
+  publications?: Publication[];
 }
 
 const newRecord = (issue: Issue): IssueRecord => ({
@@ -232,6 +272,43 @@ export class StateStore {
 
   #replace(issue: IssueRecord, next: IssueRecord): void {
     this.#save({ ...this.#state, issues: this.#state.issues.map((other) => (other === issue ? next : other)) });
+  }
+
+  addPublication(publication: Omit<Publication, 'id' | 'step' | 'since' | 'checks'>): Publication {
+    const publications = this.#state.publications ?? [];
+    const added: Publication = { ...publication, id: publications.length + 1, step: 'pushing', since: new Date().toISOString(), checks: [] };
+    this.#save({ ...this.#state, publications: [...publications, added] });
+    return added;
+  }
+
+  publication(id: number): Publication {
+    const publication = this.#state.publications?.find((candidate) => candidate.id === id);
+    if (!publication) throw new Error(`Unknown publication ${id}.`);
+    return publication;
+  }
+
+  /**
+   * Saves what happened to a publication together with what that means for issues. A finished issue can only
+   * become `rejected`, when the fix it rests on was taken out.
+   */
+  updatePublication(id: number, changes: Partial<Omit<Publication, 'id'>>, issues: ReadonlyMap<string, { sonarqube?: string; rejectedBecause?: string }> = new Map()): void {
+    const current = this.publication(id);
+    const next = { ...current, ...changes, ...(changes.step === undefined ? {} : { since: new Date().toISOString() }) };
+    this.#save({
+      ...this.#state,
+      publications: this.#state.publications!.map((other) => (other === current ? next : other)),
+      issues: this.#state.issues.map((issue) => {
+        const change = issues.get(issue.key);
+        if (!change) return issue;
+        if (issue.status !== 'accepted' && issue.status !== 'already_fixed') throw new Error(`Issue ${issue.key} has no accepted fix.`);
+        const { sonarqube, rejectedBecause } = change;
+        return {
+          ...issue,
+          ...(sonarqube === undefined ? {} : { sonarqube }),
+          ...(rejectedBecause === undefined ? {} : { status: 'rejected' as const, reason: rejectedBecause }),
+        };
+      }),
+    });
   }
 
   recordRestart(): void {

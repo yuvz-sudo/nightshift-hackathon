@@ -15,6 +15,9 @@ export interface ChildSetup {
   readonly targets: readonly Target[];
   readonly issues: readonly Issue[];
   readonly modelUrl: string;
+  /** With it, accepted fixes are published to the fake GitHub. */
+  readonly sonarUrl?: string;
+  readonly analysisLimitMs?: number;
 }
 
 if (import.meta.main) {

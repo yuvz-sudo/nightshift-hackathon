@@ -3,7 +3,9 @@ import { join } from 'node:path';
 import { fixerConfig, knownSecrets, loadTargets, plannerConfig, reviewerModel, watchMs } from './config.ts';
 import { runCrew } from './crew.ts';
 import { createFixer } from './fixer.ts';
+import { createGitHub, GITHUB_DELAYS_MS, withRetries } from './github.ts';
 import { createPlanner } from './planner.ts';
+import { createPublisher } from './publisher.ts';
 import { programPath } from './programs.ts';
 import { createReporter } from './reporter.ts';
 import { createVerifier } from './verifier.ts';
@@ -31,16 +33,27 @@ try {
   // All of them, because a resumed run can hold targets that CREW_TARGETS leaves out now.
   const targets = loadTargets();
   requireTirion();
+  const github = createGitHub();
+  if (targets.some((target) => target.repository !== undefined)) await github.checkSignIn();
   const runDir = await runCrew({
     runsDir,
     watchMs: watchMs(),
     agents: (dir) => {
       const workspace = new Workspace(dir, targets);
+      const secrets = knownSecrets();
+      const verifier = createVerifier(workspace, {
+        model,
+        reviewerModel: reviewer,
+        env,
+        knownSecrets: secrets,
+        fetchBase: (clone, repository, branch, log) => withRetries(GITHUB_DELAYS_MS, log, () => github.fetchBranch(clone, repository, branch)),
+      });
       return {
         planner: createPlanner(planning),
         fixer: createFixer(workspace, fixing),
-        verifier: createVerifier(workspace, { model, reviewerModel: reviewer, env, knownSecrets: knownSecrets() }),
-        reporter: createReporter({ runDir: dir, model, env, knownSecrets: knownSecrets() }),
+        verifier,
+        publisher: createPublisher(workspace, { github, sonar: planning.sonar, remover: verifier, knownSecrets: secrets }),
+        reporter: createReporter({ runDir: dir, model, env, knownSecrets: secrets }),
       };
     },
   });

@@ -21,5 +21,17 @@ agrees. Code that no test runs may only get two mechanical changes, whose exact 
 before `parseInt`, `parseFloat` or `NaN`, and `type="submit"` on a plain `<button>` without a type. The report never
 calls these tested. A line that ran is not proof that it is right, so a person still has to read the diffs.
 
+An issue that an earlier fix of the same run also resolved is listed as already fixed, with the commit that did it.
+
+## Pull requests
+
+`npm start` pushes to GitHub, through the `gh` you are signed in to. After every 10 accepted fixes in a target, and when
+its queue ends, it pushes the branch `nightshift/<start time>` and opens a pull request in the target's `repository`.
+Only repositories of `yuvz-sudo` are accepted, so nothing reaches the original projects of the forks.
+
+SonarQube must then pass exactly the pushed commit. An older, missing or late result (30 minutes) never counts. When the
+gate fails, the fixes that caused it are taken out and it is checked once more. With `mergeWhenPassed` in `targets.json`
+the crew merges a passed pull request itself; otherwise it stays open for a person.
+
 The files in `review-cases/` include code from fast-xml-parser (Copyright (c) 2017 Amit Kumar Gupta) and validator.js
 (Copyright (c) 2018 Chris O'Hara), both under the MIT license.

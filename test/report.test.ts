@@ -63,7 +63,7 @@ test('the report is complete, honest and has the bad news first', async (t) => {
     'Some fixes were rejected.', '| Accepted | 2 (1 run by tests, 1 mechanical and not covered by tests) |', '`commit-TESTED`', '`commit-MECHANICAL`',
     'Evidence: accepted as mechanical, not covered by tests', 'SonarQube: not confirmed by SonarQube', 'not covered by tests: src/fake.ts line 1',
     '| 2 | fake\\_project | Security \\| needs a \\<b\\>person\\</b\\>. |', '`web/src/`', 'm::old', 'git log -p abcdef0123..nightshift/test',
-    '| Time working |', '| Time watching with an empty queue |', '| Time waiting for limits or connections |', '| Restarts | 0 |',
+    '| Time working |', '| Time watching with an empty queue |', '| Time waiting for limits, connections or SonarQube |', '| Restarts | 0 |',
   ]) position(text);
   assert.ok(!report.includes(SECRET));
   assert.equal(events.find((event) => event.event === 'report.written')!.summary, true);

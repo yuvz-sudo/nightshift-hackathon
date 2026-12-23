@@ -34,6 +34,8 @@ export interface Timeline {
 /** A living crew logs a heartbeat well within this time. */
 const LONGEST_SILENCE_MS = 2 * HEARTBEAT_MS;
 
+const WAITING = new Set(['issue.waiting', 'sonar.waiting', 'github.waiting', 'publish.waiting']);
+
 /** Gives every moment between two events to exactly one kind, so the four add up to the whole run. */
 export function measure(events: readonly LoggedEvent[]): Timeline {
   const total = { workingMs: 0, watchingMs: 0, waitingMs: 0, downMs: 0 };
@@ -44,7 +46,7 @@ export function measure(events: readonly LoggedEvent[]): Timeline {
     if (event === 'watch.started') watching = true;
     if (event === 'watch.ended' || event === 'run.restarted') watching = false;
     if (event === 'run.restarted') waitsUntil = 0;
-    if ((event === 'issue.waiting' || event === 'sonar.waiting') && typeof delayMs === 'number') waitsUntil = start + delayMs;
+    if (WAITING.has(event) && typeof delayMs === 'number') waitsUntil = start + delayMs;
 
     const next = events[index + 1];
     if (!next) break;

@@ -2,7 +2,8 @@
 
 A small crew of Omega agents works through a repository's open SonarQube issues overnight.
 Tirion writes each fix, SonarQube and the test suite judge it, and a report is ready by morning.
-Nothing reaches the target repository's main branch without a person.
+Nothing reaches a target's default branch unless SonarQube passed exactly that commit in a pull request, and for
+Paytm-Hackathon only a person merges.
 
 ## Crew
 
@@ -15,14 +16,16 @@ Nothing reaches the target repository's main branch without a person.
 
 ## Rules the code must keep
 
-1. **Saved progress.** Each issue moves `queued -> fixing -> verifying -> accepted | rejected`.
+1. **Saved progress.** Each issue moves `queued -> fixing -> verifying -> accepted | rejected`, or from `fixing` to
+   `already_fixed` when an earlier fix of the run covered it. A fix that SonarQube does not pass can become `rejected`.
    Every move is written to disk (temp file, then rename) before the next step starts.
 2. **No repeated work.** On restart, finished issues are skipped. An issue interrupted in `fixing`
    gets its worktree recreated; one interrupted in `verifying` is only verified again.
 3. **The verifier decides from evidence**: exit codes, diff and SonarQube results. It never relies on
    the fixer's own claim of success.
 4. **No cheating.** Reject a fix that deletes or skips tests, adds `NOSONAR`, or edits Sonar config.
-5. **Never merge or push to the target's main branch.**
+5. **Never push to a target's default branch.** Changes get there only by merging a pull request whose exact commit
+   SonarQube passed, and only where `targets.json` has `mergeWhenPassed: true` (the two forks).
 6. **Limits.** Each Tirion run has a timeout. On a usage limit or lost connection, log it, wait and
    retry; do not mark the issue as failed.
 7. **Honest log.** `runs/<start-time>/events.jsonl` gets a real timestamp for every event, including
@@ -70,8 +73,8 @@ writes is generated and ignored by git.
 **All targets**
 
 - The default branch is `main` for target 1 and `master` for the forks. Never push to either.
-- Push only to `yuvz-sudo` repositories, never to the original projects, and never open pull
-  requests on them.
+- Push and open pull requests only in `yuvz-sudo` repositories, never in the original projects. The code refuses any
+  other owner.
 
 ## Building blocks
 

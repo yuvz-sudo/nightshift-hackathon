@@ -19,6 +19,7 @@ const SAFE_CONFIG = [
 
 const ISSUE_TRAILER = 'Nightshift-Issue';
 const EVIDENCE_TRAILER = 'Nightshift-Evidence';
+const TAKEN_OUT_TRAILER = 'Nightshift-Taken-Out';
 
 export interface ChangedFile {
   readonly path: string;
@@ -46,12 +47,19 @@ export interface Worktree {
   readonly gitDir: string;
 }
 
-export async function git(args: readonly string[], cwd?: string): Promise<string> {
+export interface GitOptions {
+  /** Added to the few variables git gets. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly timeoutMs?: number;
+}
+
+export async function git(args: readonly string[], cwd?: string, { env = {}, timeoutMs = 0 }: GitOptions = {}): Promise<string> {
   try {
     const { stdout } = await run(programPath('git'), [...SAFE_CONFIG, ...args], {
       cwd,
       maxBuffer: 64 * 1024 * 1024,
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
+      timeout: timeoutMs,
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
     });
     return stdout;
   } catch (error) {
@@ -211,6 +219,38 @@ export async function commitTree(repo: string, { branch, parent, tree, key, evid
   const commit = (await git(['-C', repo, 'commit-tree', tree, '-p', parent, '-m', message, '-m', trailers])).trim();
   await git(['-C', repo, 'update-ref', `refs/heads/${branch}`, commit, parent]);
   return commit;
+}
+
+/** Undoes commits, given newest first, in a clean worktree at `head`. Returns undefined when a later change stands in the way. */
+export async function revertCommits(tree: Worktree, head: string, commits: readonly string[]): Promise<(Diff & { readonly tree: string }) | undefined> {
+  try {
+    await inTree(tree, ['revert', '--no-commit', ...commits]);
+  } catch {
+    await resetWorktree(tree, head);
+    return undefined;
+  }
+  const id = (await inTree(tree, ['write-tree'])).trim();
+  return { tree: id, ...(await diffTrees(tree, head, id)) };
+}
+
+/** Commits a tree that no longer has the fixes of `keys`. */
+export async function commitTakenOut(repo: string, { branch, parent, tree, keys, message }: Pick<FixCommit, 'branch' | 'parent' | 'tree' | 'message'> & { readonly keys: readonly string[] }): Promise<string> {
+  const commit = (await git(['-C', repo, 'commit-tree', tree, '-p', parent, '-m', message, '-m', `${TAKEN_OUT_TRAILER}: ${keys.join(' ')}`])).trim();
+  await git(['-C', repo, 'update-ref', `refs/heads/${branch}`, commit, parent]);
+  return commit;
+}
+
+/** Whether `commit` is the one `commitTakenOut` made on `parent` for exactly these keys. */
+export async function isTakenOut(repo: string, commit: string, parent: string, keys: readonly string[]): Promise<boolean> {
+  const log = await git(['-C', repo, 'log', '-1', `--format=%P%x1f%(trailers:key=${TAKEN_OUT_TRAILER},valueonly)`, commit]);
+  const [parents = '', taken = ''] = log.split('\x1f').map((part) => part.trim());
+  return parents === parent && taken === keys.join(' ');
+}
+
+/** The commits that last changed these lines of a file. */
+export async function blameLines(repo: string, commit: string, path: string, first: number, last: number): Promise<Set<string>> {
+  const blame = await git(['--literal-pathspecs', '-C', repo, 'blame', '--porcelain', '-L', `${first},${last}`, commit, '--', path]);
+  return new Set([...blame.matchAll(/^([0-9a-f]{40}) \d/gm)].map((match) => match[1]!));
 }
 
 /** A file as it was at `commit`, or undefined when it did not exist. */

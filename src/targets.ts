@@ -1,4 +1,5 @@
 import { isAbsolute, normalize } from 'node:path';
+import { isOwned } from './github.ts';
 
 export interface InstallStep {
   readonly command: readonly string[];
@@ -32,6 +33,10 @@ export interface Target {
   /** Issues of rules starting with one of these are never queued. */
   readonly skipRulePrefixes: readonly string[];
   readonly install: readonly InstallStep[];
+  /** On GitHub, as `owner/name`. Without it, fixes stay on the local branch. */
+  readonly repository?: string;
+  /** Whether the crew merges a pull request that SonarQube passed, or leaves it for a person. */
+  readonly mergeWhenPassed?: boolean;
   readonly checks: readonly Check[];
 }
 
@@ -72,6 +77,8 @@ function problemWith(target: unknown): string | undefined {
     ['defaultBranch', isText(target.defaultBranch)],
     ['allowedPaths', isFolderList(target.allowedPaths)],
     ['skipRulePrefixes', isTextList(target.skipRulePrefixes)],
+    ['repository', target.repository === undefined || (isText(target.repository) && isOwned(target.repository))],
+    ['mergeWhenPassed', target.repository === undefined ? target.mergeWhenPassed === undefined : typeof target.mergeWhenPassed === 'boolean'],
     ['install', Array.isArray(target.install) && target.install.every(isStep)],
     ['checks', Array.isArray(target.checks) && target.checks.length > 0 && target.checks.every(isCheck)],
   ];

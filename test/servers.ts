@@ -21,6 +21,17 @@ async function serve(t: TestContext, handle: (request: IncomingMessage, response
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
+/** A server that answers with JSON, or with 404 where `answer` returns undefined. */
+export function startApi(t: TestContext, answer: (path: string, params: URLSearchParams) => unknown): Promise<string> {
+  // eslint-disable-next-line @typescript-eslint/require-await
+  return serve(t, async (request, response) => {
+    const { pathname, searchParams } = new URL(request.url!, 'http://localhost');
+    const value = answer(pathname, searchParams);
+    response.statusCode = value === undefined ? 404 : 200;
+    response.end(JSON.stringify(value ?? {}));
+  });
+}
+
 export const PROJECT = 'acme_shop';
 
 /** An issue as `api/issues/search` returns it. */

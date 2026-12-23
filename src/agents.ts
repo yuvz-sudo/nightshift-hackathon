@@ -1,5 +1,5 @@
 import type { LogEvent } from './events.ts';
-import type { Cover, Issue, IssueRecord, Phase, RunState, SkippedIssue } from './state.ts';
+import type { Cover, Issue, IssueRecord, Phase, RunState, SkippedIssue, StateStore } from './state.ts';
 
 export interface Plan {
   /** In the order they should be fixed. */
@@ -50,6 +50,19 @@ export interface Verifier {
   verify(issue: IssueRecord, context: IssueContext): Promise<Verdict>;
 }
 
+export type TakeOutResult = { readonly head: string; readonly problem?: undefined } | { readonly problem: string };
+
+/** The verifier's part in publishing: undoing accepted fixes that SonarQube did not pass. */
+export interface FixRemover {
+  /** Undoes the fixes of these issues in one commit on top of `head`, once the checks pass. Safe to repeat. */
+  takeOut(projectKey: string, head: string, keys: readonly string[], log: LogEvent): Promise<TakeOutResult>;
+}
+
+export interface Publisher {
+  /** Goes on with what a restart interrupted, then publishes what is due. Problems are saved in the state, not thrown. */
+  publishDue(store: StateStore, log: LogEvent): Promise<void>;
+}
+
 export interface Reporter {
   /** Must be safe to repeat: an interrupted report is written again. */
   report(state: Readonly<RunState>, log: LogEvent): Promise<void>;
@@ -59,5 +72,7 @@ export interface Agents {
   readonly planner: Planner;
   readonly fixer: Fixer;
   readonly verifier: Verifier;
+  /** Without it, fixes stay on the local branch. */
+  readonly publisher?: Publisher;
   readonly reporter: Reporter;
 }
