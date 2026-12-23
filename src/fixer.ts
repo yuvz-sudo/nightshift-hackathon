@@ -12,6 +12,7 @@ import { programPath } from './programs.ts';
 import { looksLikeSecret, redactSecrets } from './secrets.ts';
 import { writeFileAtomic, type IssueRecord } from './state.ts';
 import { TargetUnusableError } from './targets.ts';
+import { testPrompt } from './test-prompt.ts';
 import { OUTAGE_DELAYS_MS, waitForRecovery } from './wait.ts';
 import type { Workspace } from './workspace.ts';
 
@@ -223,13 +224,13 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
     }
   }
 
-  async function fixIn(tree: Worktree, head: string, repo: string, issue: IssueRecord, context: IssueContext): Promise<FixOutcome> {
+  async function fixPrompt(repo: string, issue: IssueRecord): Promise<string> {
     const target = workspace.target(issue.target);
     // The line numbers belong to the code SonarQube saw, not to the integration branch.
     const original = (await readFileAt(repo, workspace.prepared(issue.target).base, issue.file)) ?? '';
     const code = flaggedLines(original, issue, 0);
     const hint = RULE_HINTS[issue.rule.slice(issue.rule.indexOf(':') + 1)];
-    const prompt = `${INSTRUCTIONS}\n\n${hint === undefined ? '' : `${hint}\n\n`}${JSON.stringify(
+    return `${INSTRUCTIONS}\n\n${hint === undefined ? '' : `${hint}\n\n`}${JSON.stringify(
       {
         rule: issue.rule,
         message: issue.message,
@@ -243,7 +244,10 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
       null,
       2,
     )}\n`;
+  }
 
+  async function fixIn(tree: Worktree, head: string, repo: string, issue: IssueRecord, context: IssueContext): Promise<FixOutcome> {
+    const prompt = issue.test ? await testPrompt(workspace, repo, head, issue, issue.test) : await fixPrompt(repo, issue);
     let waits = 0;
     let retried = false;
     for (;;) {
@@ -268,7 +272,7 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
       writeFileAtomic(workspace.patchPath(issue.key, issue.attempts), secret ? redactSecrets(patch, secrets) : patch);
       if (secret) return { fixed: false, reason: 'It adds something that looks like a secret.' };
       if (kind !== 'done') return { fixed: false, reason: problem };
-      if (files.length === 0) {
+      if (files.length === 0 && !issue.test) {
         const covered = await findCover(repo, workspace.prepared(issue.target).base, head, issue);
         if (covered.state !== 'open') {
           return { fixed: false, reason: 'An earlier fix changed the flagged code, and the fixer found nothing left to do.', coveredBy: covered.cover };
@@ -285,8 +289,8 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
       const repo = workspace.repo(issue.target);
       await removeWorktrees(issue.target);
       const head = await resolveCommit(repo, `refs/heads/${workspace.branch}`);
-      const covered = await findCover(repo, workspace.prepared(issue.target).base, head, issue);
-      if (covered.state === 'fixed') {
+      const covered = issue.test ? undefined : await findCover(repo, workspace.prepared(issue.target).base, head, issue);
+      if (covered?.state === 'fixed') {
         return { fixed: false, reason: 'An earlier fix of the same rule already changed the flagged name.', coveredBy: covered.cover };
       }
       // A new name each time, so a process left over from a crash cannot write into this one.

@@ -67,7 +67,15 @@ test('the report is complete, honest and has the bad news first', async (t) => {
   ]) position(text);
   assert.ok(!report.includes(SECRET));
   assert.equal(events.find((event) => event.event === 'report.written')!.summary, true);
-  assert.doesNotMatch(JSON.stringify(model.calls[0]!.input), /\d/, 'the agent gets no numbers to repeat');
+  const told = JSON.stringify(model.calls[0]!.input);
+  assert.doesNotMatch(told, /\d/, 'the agent gets no numbers to repeat');
+  assert.doesNotMatch(told, /\bsome\b/i, 'no word stands in for a number');
+  assert.match(told, /Not every issue that was tried could be fixed\./);
+  const [title = '', , ...opening] = report.split('\n');
+  assert.match(title, /^# Night report, \d{1,2} \w+ \d{4}, \d\d:\d\d \S+/, 'local time with its zone');
+  assert.match(opening[0]!, /\*\*Merged:\*\* nothing/);
+  assert.match(opening[1]!, /\*\*Waiting for you:\*\* 2 fixes and 0 tests not merged, on a local branch only/);
+  assert.match(opening[2]!, /\*\*Went wrong:\*\* 1 fix rejected/);
 });
 
 test('with the model down, the report is written without a summary', async (t) => {
@@ -78,7 +86,7 @@ test('with the model down, the report is written without a summary', async (t) =
   assert.equal(events.at(-1)!.event, 'run.completed');
 });
 
-for (const summary of ['The crew fixed 12 issues.', 'Three fixes were accepted.', 'All fixes are verified.', ' ']) {
+for (const summary of ['The crew fixed 12 issues.', 'Three fixes were accepted.', 'All fixes are verified.', 'Some issue of some tried could not be fixed.', ' ']) {
   test(`a summary like "${summary}" is refused`, async (t) => {
     const model = await startModel(t, () => ({ summary }));
     const { report } = await reportWith(t, model.url);

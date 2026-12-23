@@ -1,5 +1,5 @@
 import type { LogEvent } from './events.ts';
-import type { Cover, Issue, IssueRecord, Phase, RunState, SkippedIssue, StateStore } from './state.ts';
+import type { Cover, Issue, IssueRecord, Phase, PossibleBug, RunState, SkippedIssue, StateStore, TestProof, TestScan, UncoveredCode } from './state.ts';
 
 export interface Plan {
   /** In the order they should be fixed. */
@@ -15,8 +15,15 @@ export interface Planner {
   plan(log: LogEvent, known?: { readonly seen: ReadonlySet<string>; readonly queued: number }): Promise<Plan>;
 }
 
+export interface TestPlanner {
+  /** Looks for untested code. Changes nothing itself. */
+  next(state: Readonly<RunState>, log: LogEvent): Promise<TestScan>;
+}
+
 /** What a step may record about the issue it works on. */
 export interface IssueContext {
+  /** When waiting for a lost connection has to stop, in milliseconds since 1970. */
+  readonly deadline?: number;
   readonly log: LogEvent;
   addTime(phase: Phase, ms: number): void;
 }
@@ -41,6 +48,9 @@ export interface Verdict {
   readonly commit?: string;
   readonly sonarqube?: string;
   readonly evidence?: string;
+  readonly uncovered?: UncoveredCode;
+  readonly proof?: TestProof;
+  readonly possibleBug?: PossibleBug;
 }
 
 export interface Verifier {
@@ -59,8 +69,11 @@ export interface FixRemover {
 }
 
 export interface Publisher {
-  /** Goes on with what a restart interrupted, then publishes what is due. Problems are saved in the state, not thrown. */
-  publishDue(store: StateStore, log: LogEvent): Promise<void>;
+  /**
+   * Goes on with what a restart interrupted, then publishes what is due. Problems are saved in the state, not thrown.
+   * With `final`, nothing more is to come, so a small group of tests is due as well.
+   */
+  publishDue(store: StateStore, log: LogEvent, options?: { readonly final?: boolean }): Promise<void>;
 }
 
 export interface Reporter {
@@ -70,6 +83,8 @@ export interface Reporter {
 
 export interface Agents {
   readonly planner: Planner;
+  /** Without it, no tests are written. */
+  readonly testPlanner?: TestPlanner;
   readonly fixer: Fixer;
   readonly verifier: Verifier;
   /** Without it, fixes stay on the local branch. */

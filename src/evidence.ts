@@ -6,7 +6,7 @@ import { looksLikeSecret } from './secrets.ts';
 export const MAX_CHANGED_FILES = 3;
 export const MAX_CHANGED_LINES = 60;
 
-const SUPPRESSIONS: readonly (readonly [name: string, pattern: RegExp])[] = [
+export const SUPPRESSIONS: readonly (readonly [name: string, pattern: RegExp])[] = [
   ['NOSONAR', /\bNOSONAR\b/gi],
   ['an ESLint suppression', /\beslint-(?:disable|enable)|\/\*\s*eslint\s/gi],
   ['a TypeScript suppression', /@ts-(?:ignore|nocheck|expect-error)/gi],

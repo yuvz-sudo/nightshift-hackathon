@@ -14,8 +14,9 @@ import {
 import type { Agents, FixOutcome, IssueContext, Plan, Verdict } from './agents.ts';
 import { EventLog, HEARTBEAT_MS, type LogEvent } from './events.ts';
 import { acquireLock } from './lock.ts';
-import { MAX_ATTEMPTS, StateStore, isFinished, readJson, writeJsonAtomic } from './state.ts';
+import { MAX_ATTEMPTS, MAX_FAILURES_PER_FILE, StateStore, attemptsLeft, isFinished, readJson, writeJsonAtomic } from './state.ts';
 import { TargetUnusableError } from './targets.ts';
+import { OutOfTimeError } from './wait.ts';
 
 const STEPS = ['planner', 'fixer', 'verifier', 'reporter'] as const;
 type Step = (typeof STEPS)[number];
@@ -31,6 +32,11 @@ const MAX_SUPERSTEPS = 2 + 2 * MAX_PASSES;
 
 /** How often the crew reads SonarQube again while it has nothing to do. */
 const RESCAN_MS = 15 * 60 * 1000;
+
+/** No task starts this close to the end of the run, so that finished work can still be published. */
+const PUBLISHING_RESERVE_MS = 30 * 60 * 1000;
+/** In a short run the reserve is only this part of it. */
+const PUBLISHING_SHARE = 1 / 4;
 
 /** The longest single sleep while watching, so a Mac that slept does not oversleep by much. */
 const WATCH_SLEEP_MS = 60 * 1000;
@@ -82,7 +88,12 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
     }
   };
   const remaining = () => store.state.issues.filter((issue) => !isFinished(issue)).length;
-  const contextOf = (key: string): IssueContext => ({ log: logEvent, addTime: (phase, ms) => store.addTime(key, phase, ms) });
+  const { startedAt, watchUntil } = store.state;
+  /** When the run is over, and when the last task may start. Without CREW_WATCH_HOURS there is no such time. */
+  const end = watchUntil === undefined ? Infinity : Date.parse(watchUntil);
+  const lastStart = watchUntil === undefined ? Infinity : end - Math.min(PUBLISHING_RESERVE_MS, (end - Date.parse(startedAt)) * PUBLISHING_SHARE);
+  const isLate = () => Date.now() >= lastStart;
+  const contextOf = (key: string, deadline: number): IssueContext => ({ log: logEvent, addTime: (phase, ms) => store.addTime(key, phase, ms), deadline });
   const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
   const skipTarget = (target: string, error: unknown) => {
@@ -103,7 +114,7 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
   const scanAgain = async () => {
     try {
       const seen = store.seen();
-      const plan = await agents.planner.plan(logEvent, { seen, queued: store.state.issues.length });
+      const plan = await agents.planner.plan(logEvent, { seen, queued: store.state.issues.filter((issue) => !issue.test).length });
       const fresh: Plan = { queue: plan.queue.filter(({ key }) => !seen.has(key)), skipped: plan.skipped.filter(({ key }) => !seen.has(key)) };
       store.addToQueue(fresh.queue, fresh.skipped);
       log.write('watch.scanned', planDetails(fresh));
@@ -114,16 +125,43 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
     store.recordScan();
   };
 
-  /** With an empty queue, stays on duty until a scan finds new issues or the watch is over. */
+  const nextScan = () => Date.parse(store.state.lastScanAt ?? startedAt) + rescanMs;
+  const publish = (final: boolean) => agents.publisher?.publishDue(store, logEvent, { final });
+
+  const leaveOut = (keys: readonly string[], reason: string) => {
+    if (keys.length > 0) log.write('issues.left_out', { issues: keys, reason });
+  };
+  /** Close to the end only started verifications go on. */
+  const dropLateWork = () => {
+    if (isLate()) {
+      const reason = 'Not enough time was left before the end of the run.';
+      leaveOut(store.skipUnfinished((issue) => issue.status !== 'verifying', reason), reason);
+    }
+  };
+
+  /** With an empty queue, SonarQube's new issues come first, then fixes that tests made possible, then a new test. */
+  const findMore = async () => {
+    if (remaining() > 0 || isLate()) return;
+    if (watchUntil !== undefined && Date.now() >= nextScan()) await scanAgain();
+    if (remaining() > 0 || !agents.testPlanner || store.state.issues.length >= MAX_ISSUES) return;
+    try {
+      const found = await agents.testPlanner.next(store.state, logEvent);
+      store.recordTestScan(found);
+      const { task, unblocked, untestedLeft } = found;
+      log.write('tests.planned', { unblocked, untestedLeft, ...(task ? { task: task.key, file: task.file, about: task.message } : {}) });
+    } catch (error) {
+      log.write('tests.planning_failed', { error: messageOf(error) });
+    }
+  };
+
+  /** With nothing left to do, stays on duty until a scan finds new issues or the run is over. */
   const watch = async () => {
-    const { watchUntil } = store.state;
-    const end = watchUntil === undefined ? 0 : Date.parse(watchUntil);
-    if (remaining() > 0 || Date.now() >= end) return;
+    if (watchUntil === undefined || remaining() > 0 || Date.now() >= end) return;
     activity.mode = 'watching';
     log.write('watch.started', { until: watchUntil });
     while (remaining() === 0 && Date.now() < end) {
-      const nextScan = Date.parse(store.state.lastScanAt ?? store.state.startedAt) + rescanMs;
-      const wait = Math.min(nextScan, end) - Date.now();
+      // What a late scan finds could not be worked on.
+      const wait = (isLate() ? end : Math.min(nextScan(), end)) - Date.now();
       if (wait > 0) await sleep(Math.min(wait, WATCH_SLEEP_MS));
       else await scanAgain();
     }
@@ -147,12 +185,18 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
 
     async fixer() {
       // Not while an issue is in `verifying`: its commit can be on the branch before it counts as accepted.
-      if (!store.state.issues.some((issue) => issue.status === 'verifying')) await agents.publisher?.publishDue(store, logEvent);
+      if (!store.state.issues.some((issue) => issue.status === 'verifying')) await publish(false);
       for (;;) {
+        dropLateWork();
         const issue = store.state.issues.find((candidate) => !isFinished(candidate));
         // An issue already in `verifying` was fixed before the interruption: it only needs verifying.
         if (!issue || issue.status === 'verifying') break;
-        const { key, target } = issue;
+        const { key, target, file } = issue;
+        if (issue.status === 'queued' && file !== '' && store.failuresIn(target, file) >= MAX_FAILURES_PER_FILE) {
+          const reason = `Left alone after ${MAX_FAILURES_PER_FILE} failed tries in the same file.`;
+          leaveOut(store.skipUnfinished((other) => other.key === key, reason), reason);
+          continue;
+        }
         if (!(await prepare(target))) continue;
 
         const interrupted = issue.status === 'fixing' && key !== retrying;
@@ -162,8 +206,12 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
         let outcome: FixOutcome;
         try {
           if (interrupted) await agents.fixer.recreateWorktree(store.issue(key));
-          outcome = await agents.fixer.fix(store.issue(key), contextOf(key));
+          outcome = await agents.fixer.fix(store.issue(key), contextOf(key, lastStart));
         } catch (error) {
+          if (error instanceof OutOfTimeError) {
+            leaveOut(store.skipUnfinished((other) => other.key === key, error.message), error.message);
+            continue;
+          }
           if (error instanceof TargetUnusableError) {
             skipTarget(target, error);
             continue;
@@ -181,28 +229,38 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
     async verifier() {
       const issue = store.state.issues.find((candidate) => candidate.status === 'verifying');
       if (issue && (await prepare(issue.target))) {
-        const { key, attempts } = issue;
-        let verdict: Verdict;
+        const { key, target, file } = issue;
+        let verdict: Verdict | undefined;
         try {
-          verdict = await agents.verifier.verify(issue, contextOf(key));
+          verdict = await agents.verifier.verify(issue, contextOf(key, end));
         } catch (error) {
-          verdict = { accepted: false, reason: `The verifier failed: ${messageOf(error)}` };
+          if (error instanceof OutOfTimeError) leaveOut(store.skipUnfinished((other) => other.key === key, error.message), error.message);
+          else verdict = { accepted: false, reason: `The verifier failed: ${messageOf(error)}` };
         }
-        const { accepted, reason = 'No reason given.', final = false, commit, sonarqube, evidence } = verdict;
-        if (accepted) {
+        const { accepted, reason = 'No reason given.', final = false, commit, sonarqube, evidence, uncovered, proof, possibleBug } = verdict ?? { accepted: false };
+        const why = { reason, ...(uncovered === undefined ? {} : { uncovered }) };
+        const mayRetry = () => !final && !isLate() && attemptsLeft(issue) > 0 && store.failuresIn(target, file) + (uncovered ? 0 : 1) < MAX_FAILURES_PER_FILE;
+        if (!verdict) {
+          // It left the queue.
+        } else if (accepted) {
           move(key, 'accepted', {
             ...(commit === undefined ? {} : { commit }),
             ...(sonarqube === undefined ? {} : { sonarqube }),
             ...(evidence === undefined ? {} : { evidence }),
+            ...(proof === undefined ? {} : { proof }),
           });
-        } else if (!final && attempts < MAX_ATTEMPTS) {
-          move(key, 'fixing', { reason });
+        } else if (mayRetry()) {
+          move(key, 'fixing', why);
           retrying = key;
         } else {
-          move(key, 'rejected', { reason });
+          move(key, 'rejected', { ...why, ...(possibleBug === undefined ? {} : { possibleBug }) });
         }
       }
-      await agents.publisher?.publishDue(store, logEvent);
+      dropLateWork();
+      await publish(false);
+      await findMore();
+      // Tests are published in groups, the last ones once there is nothing left to do.
+      if (remaining() === 0) await publish(true);
       // Here and not in a step of its own, so that hours of watching use up no pass of the loop.
       await watch();
       return { remaining: remaining() };
@@ -281,7 +339,7 @@ export interface CrewOptions {
   /** A function gets the run's directory, for agents that keep files there. */
   readonly agents: Agents | ((runDir: string) => Agents);
   readonly heartbeatMs?: number;
-  /** The least time a new run stays on duty. A resumed run keeps the end it was started with. */
+  /** How long a new run stays on duty. No task starts shortly before the end. A resumed run keeps the end it was started with. */
   readonly watchMs?: number;
   readonly rescanMs?: number;
 }

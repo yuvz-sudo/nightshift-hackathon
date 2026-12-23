@@ -51,6 +51,9 @@ interface Options {
   readonly mergedIsAnalysed?: boolean;
   readonly stillOpen?: readonly string[];
   readonly repository?: string;
+  readonly watchMs?: number;
+  /** Writes one test, for a function that nothing runs. */
+  readonly writesTest?: boolean;
 }
 
 async function scenario(t: TestContext, options: Options = {}) {
@@ -64,7 +67,15 @@ async function scenario(t: TestContext, options: Options = {}) {
   execFileSync(programPath('git'), ['init', '-q', '-b', 'main', clone]);
   mkdirSync(join(clone, 'src'));
   writeFileSync(join(clone, 'src', 'a.js'), SOURCE);
-  writeFileSync(join(clone, 'check.mjs'), "import './src/a.js';\n");
+  writeFileSync(join(clone, 'check.mjs'), "import { existsSync, readdirSync } from 'node:fs';\nimport './src/a.js';\nfor (const name of existsSync('spec') ? readdirSync('spec') : []) await import('./spec/' + name);\n");
+  if (options.writesTest) {
+    writeFileSync(join(clone, 'package.json'), '{"type":"module"}');
+    writeFileSync(join(clone, 'src', 'b.js'), 'export function isBig(n) {\n  return n > 5;\n}\n');
+    mkdirSync(join(clone, 'spec'));
+    writeFileSync(join(clone, 'spec', 'old.js'), '1;\n');
+    const written = "import assert from 'node:assert/strict';\nimport { isBig } from '../src/b.js';\nassert.deepEqual([5, 6].map(isBig), [false, true]);\n";
+    writeFileSync(join(control, 'script.json'), JSON.stringify({ 'Write a test for isBig': [{ write: { TEST: written } }] }));
+  }
   git(clone, 'add', '-A');
   git(clone, 'commit', '-qm', 'base');
   const remote = remotePath(control, REPOSITORY);
@@ -106,15 +117,18 @@ async function scenario(t: TestContext, options: Options = {}) {
   });
 
   const model = await startModel(t, (input) =>
-    'diff' in input ? { oldBehaviour: 'Old.', newBehaviour: 'New.', comparison: 'Same.', decision: 'approve', reason: 'Fine.' } : { summary: 'Some fixes were published.' });
+    'test' in input ? { asserted: 'A.', intended: 'B.', comparison: 'C.', decision: 'approve', reason: 'Fine.' }
+    : 'diff' in input ? { oldBehaviour: 'Old.', newBehaviour: 'New.', comparison: 'Same.', decision: 'approve', reason: 'Fine.' } : { summary: 'Some fixes were published.' });
   const target: Target = {
     projectKey: 'one', clonePath: clone, defaultBranch: 'main', repository: options.repository ?? REPOSITORY, mergeWhenPassed: options.mergeWhenPassed ?? true,
     allowedPaths: ['src/'], skipRulePrefixes: [], install: [], checks: [{ name: 'check', command: ['node', 'check.mjs'], coverage: { tool: 'v8' } }],
+    ...(options.writesTest ? { tests: { check: 'check', file: 'spec/{name}.js', command: ['node', '{file}'], examples: [] } } : {}),
   };
   const setup: ChildSetup = {
     control, runsDir: join(root, 'runs'), targets: [target], modelUrl: model.url, sonarUrl,
     issues: Array.from({ length: options.issues ?? 2 }, (_, index) => numberedIssue(index + 1)),
     ...(options.analysisLimitMs === undefined ? {} : { analysisLimitMs: options.analysisLimitMs }),
+    ...(options.writesTest ? { tests: { one: 1 } } : {}),
   };
 
   const inspect = (runDir: string) => {
@@ -135,7 +149,7 @@ async function scenario(t: TestContext, options: Options = {}) {
     reporter: createReporter({ runDir, model: 'ollama:test-model', env: { OLLAMA_HOST: model.url } }),
   });
   const run = async () => {
-    const result = inspect(await runCrew({ runsDir: setup.runsDir, agents }));
+    const result = inspect(await runCrew({ runsDir: setup.runsDir, agents, ...(options.watchMs === undefined ? {} : { watchMs: options.watchMs }) }));
     return { ...result, report: readFileSync(join(result.runDir, 'report.md'), 'utf8') };
   };
   return { root, clone, remote, control, setup, base, inspect, run };
@@ -195,7 +209,7 @@ test('after a failed gate the fix that caused it is taken out, and the rest is c
   assert.deepEqual([publication!.takenOut, publication!.issues, publication!.outcome], [['ISSUE-2'], ['ISSUE-1', 'ISSUE-3'], 'merged']);
   assert.match(mainSource, /good 1[\s\S]*bad 2[\s\S]*good 3/);
   assert.equal(pulls.length, 1);
-  assert.match(report, /1 fix had to be taken out of pull request 1/);
+  assert.match(report, /1 change had to be taken out of pull request 1/);
 });
 
 test('a gate that fails twice, or without a fix to blame, is not merged', async (t) => {
@@ -257,6 +271,43 @@ test('a short outage of GitHub is waited out', async (t) => {
   const { publications, events } = await run();
   assert.equal(publications[0]!.outcome, 'merged');
   assert.equal(events.filter(({ event }) => event === 'github.waiting').length, 2);
+});
+
+// --- Tests and the end of the run
+
+test('a new test goes through the same gate, and goes first when the gate names no cause', async (t) => {
+  const good = await (await scenario(t, { issues: 1, writesTest: true })).run();
+  assert.deepEqual(good.statuses, ['accepted', 'accepted'], JSON.stringify(good.state.issues, null, 1));
+  assert.deepEqual(good.publications.map(({ outcome, issues }) => [outcome, issues.length]), [['merged', 1], ['merged', 1]], 'fixes do not wait for tests');
+  assert.deepEqual(good.publications[1]!.closed, [], 'SonarQube is not asked about a test task');
+  assert.match(good.report, /\*\*Merged:\*\* 1 fix and 1 test, all passed by SonarQube first/);
+
+  const heads = new Set<string>();
+  const bad = await (await scenario(t, {
+    issues: 1,
+    writesTest: true,
+    // The second pull request holds the test.
+    analyse: (head) => {
+      heads.add(head);
+      return [...heads][1] === head ? { commit: head, gate: 'ERROR', failed: ['new_duplicated_lines_density'] } : { commit: head, gate: 'OK' };
+    },
+  })).run();
+  assert.deepEqual(bad.statuses, ['accepted', 'rejected']);
+  assert.match(bad.state.issues[1]!.reason!, /Taken out again, because SonarQube did not pass it: new_duplicated_lines_density/);
+  assert.equal(bad.publications[0]!.outcome, 'merged');
+});
+
+test('when the run ends before SonarQube answers, the pull request stays open and the report says so', async (t) => {
+  const { run, base, control } = await scenario(t, { watchMs: 6000, analysisLimitMs: 60_000, analyse: () => undefined });
+  const started = Date.now();
+  const { publications, pulls, main, report } = await run();
+  assert.ok(Date.now() - started < 30_000);
+  assert.equal(publications[0]!.outcome, 'out of time');
+  assert.equal(pulls[0]!.state, 'open');
+  assert.equal(main, base);
+  assert.equal(mergesIn(control), 0);
+  assert.match(report, /was not merged, because the time ran out: The run was over/);
+  assert.match(report, /\*\*Waiting for you:\*\* 2 fixes and 0 tests not merged, see https/);
 });
 
 // --- Whose repositories

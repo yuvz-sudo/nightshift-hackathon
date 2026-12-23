@@ -33,7 +33,16 @@
         "cwd": "dukaan-saathi/frontend",
         "command": ["npm", "run", "build"]
       }
-    ]
+    ],
+    "tests": {
+      "check": "backend tests",
+      "file": "dukaan-saathi/backend/tests/test_nightshift_{name}.py",
+      "command": [
+        ".venv/bin/python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--junitxml=.nightshift-junit.xml",
+        "--cov=app", "--cov-report=json:.nightshift-coverage.json", "{file}"
+      ],
+      "examples": ["dukaan-saathi/backend/tests/conftest.py", "dukaan-saathi/backend/tests/test_core.py"]
+    }
   },
   {
     "projectKey": "yuvz-sudo_fast-xml-parser",
@@ -47,7 +56,13 @@
     "checks": [
       { "name": "specs", "command": ["npx", "--no-install", "jasmine", "spec/*spec.js"], "coverage": { "tool": "v8" } },
       { "name": "typings", "command": ["npx", "--no-install", "tsc", "--noEmit", "spec/typings/typings-test.ts"] }
-    ]
+    ],
+    "tests": {
+      "check": "specs",
+      "file": "spec/nightshift_{name}_spec.js",
+      "command": ["npx", "--no-install", "jasmine", "{file}"],
+      "examples": ["spec/attr_spec.js"]
+    }
   },
   {
     "projectKey": "yuvz-sudo_validator.js",

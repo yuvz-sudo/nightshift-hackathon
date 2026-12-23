@@ -145,6 +145,14 @@ export function readV8Coverage(folder: string, root: string, covers: (path: stri
   );
 }
 
+/** Files that no process loaded, as code of which nothing runs. V8 does not mention them. */
+export function readUnloaded(root: string, paths: readonly string[]): Coverage {
+  return Object.fromEntries(paths.map((path) => {
+    const text = readFileSync(join(root, path), 'utf8');
+    return [path, { hash: hashOf(text), code: linesOf(readTokens(path, text).values()), run: [] }];
+  }));
+}
+
 interface PythonReport {
   readonly files: Readonly<Record<string, { readonly executed_lines: readonly number[]; readonly missing_lines: readonly number[]; readonly excluded_lines?: readonly number[] }>>;
 }

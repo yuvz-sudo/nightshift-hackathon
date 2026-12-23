@@ -9,7 +9,9 @@ import { readLedger } from './fakes.ts';
 export type Behaviour =
   | 'fix' | 'break' | 'nosonar' | 'secret' | 'outside' | 'nothing'
   | 'incomplete' | 'crash' | 'garbage' | 'hang' | 'lost' | 'refused' | 'limit' | 'denied'
-  | { readonly from: string; readonly to: string };
+  | { readonly from: string; readonly to: string }
+  /** Files by path. `TEST` stands for the test file that Tirion was asked for. */
+  | { readonly write: Readonly<Record<string, string>> };
 
 export interface Launch {
   readonly message: string;
@@ -33,7 +35,7 @@ if (import.meta.main) {
     process.exit(0);
   }
   const prompt = await text(process.stdin);
-  const { file, code, message } = JSON.parse(prompt.slice(prompt.indexOf('\n{'))) as Record<'file' | 'code' | 'message', string>;
+  const { file, code, message, testFile } = JSON.parse(prompt.slice(prompt.indexOf('\n{'))) as Record<'file' | 'code' | 'message' | 'testFile', string>;
   const ledger = join(control, 'launches.jsonl');
   const earlier = readLedger(ledger).map((line) => JSON.parse(line) as Launch).filter((launch) => launch.message === message).length;
   const launch: Launch = { message, args, envNames: Object.keys(process.env), prompt };
@@ -50,6 +52,10 @@ if (import.meta.main) {
     spawn(process.execPath, ['-e', program], { stdio: 'ignore' });
     writeFileSync(join(control, 'reached'), '');
     await new Promise(() => setInterval(() => {}, 1000));
+  }
+  if (typeof behaviour === 'object' && 'write' in behaviour) {
+    for (const [name, content] of Object.entries(behaviour.write)) writeFileSync(join(args[args.indexOf('--cd') + 1]!, name === 'TEST' ? testFile : name), content);
+    finish(0, 'success');
   }
   if (typeof behaviour === 'object') {
     const before = readFileSync(path, 'utf8');

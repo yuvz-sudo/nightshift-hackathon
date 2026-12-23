@@ -23,6 +23,18 @@ export interface Check extends InstallStep {
   readonly coverage?: CoverageSource;
 }
 
+/** How tests are added. Without it, the crew writes no tests for the target. */
+export interface TestSettings {
+  /** The name of the check that runs these tests. It needs coverage, which shows what is untested. */
+  readonly check: string;
+  /** Where a new test file goes. `{name}` is filled in by the crew. */
+  readonly file: string;
+  /** Runs only the new file, in the folder of the check. `{file}` is its path there. */
+  readonly command: readonly string[];
+  /** Existing files that show the test writer how tests look here. */
+  readonly examples: readonly string[];
+}
+
 export interface Target {
   readonly projectKey: string;
   /** The user's clone. Relative paths start at this repository. */
@@ -38,6 +50,7 @@ export interface Target {
   /** Whether the crew merges a pull request that SonarQube passed, or leaves it for a person. */
   readonly mergeWhenPassed?: boolean;
   readonly checks: readonly Check[];
+  readonly tests?: TestSettings;
 }
 
 /** The target cannot be worked on. The crew skips it and goes on with the next one. */
@@ -69,6 +82,16 @@ function isCheck(value: unknown): boolean {
   );
 }
 
+function isTests(value: unknown, checks: unknown): boolean {
+  if (!isObject(value) || !Array.isArray(checks)) return false;
+  return (
+    (checks as unknown[]).some((check) => isObject(check) && check.name === value.check && check.coverage !== undefined) &&
+    isInside(value.file) && value.file.includes('{name}') &&
+    isTextList(value.command) && value.command.some((part) => part.includes('{file}')) &&
+    isTextList(value.examples) && value.examples.every(isInside)
+  );
+}
+
 function problemWith(target: unknown): string | undefined {
   if (!isObject(target)) return 'each target must be an object';
   if (!isText(target.projectKey)) return 'each target needs a "projectKey"';
@@ -81,6 +104,7 @@ function problemWith(target: unknown): string | undefined {
     ['mergeWhenPassed', target.repository === undefined ? target.mergeWhenPassed === undefined : typeof target.mergeWhenPassed === 'boolean'],
     ['install', Array.isArray(target.install) && target.install.every(isStep)],
     ['checks', Array.isArray(target.checks) && target.checks.length > 0 && target.checks.every(isCheck)],
+    ['tests', target.tests === undefined || isTests(target.tests, target.checks)],
   ];
   const wrong = rules.find(([, valid]) => !valid);
   return wrong && `${target.projectKey} has no valid "${wrong[0]}"`;

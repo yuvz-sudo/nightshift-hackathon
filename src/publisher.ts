@@ -12,7 +12,7 @@ import {
 import { isFinished, type GateCheck, type Issue, type IssueRecord, type Publication, type StateStore } from './state.ts';
 import type { Workspace } from './workspace.ts';
 
-/** How many accepted fixes make a pull request due before the target's queue has ended. */
+/** How many accepted fixes and tests make a pull request due before the target's queue has ended. */
 export const FIXES_PER_PULL_REQUEST = 10;
 
 export const PASSED = 'passed by SonarQube';
@@ -21,9 +21,9 @@ const ANALYSIS_LIMIT_MS = 30 * 60_000;
 const ANALYSIS_DELAYS_MS: readonly number[] = [15_000, 30_000, 60_000];
 
 const TITLE = 'SonarQube fixes by Nightshift';
-const BODY = `Automated fixes for issues that SonarQube reported, one commit per issue. Each commit message names the issue.
+const BODY = `Automated fixes for issues that SonarQube reported, and new tests for code that no test ran. There is one commit per fix or test, and its message says what it is for.
 
-Every fix passed this repository's own checks and a model's review before it was pushed. SonarQube judges the pull request as a whole.`;
+Every change passed this repository's own checks and a model's review before it was pushed. SonarQube judges the pull request as a whole.`;
 
 export interface PublisherConfig {
   readonly github: GitHub;
@@ -61,6 +61,10 @@ export function createPublisher(workspace: Workspace, config: PublisherConfig): 
     if (target.repository !== repository) throw new Error(`targets.json no longer lists ${repository} for this target.`);
     const clone = workspace.repo(first.target);
 
+    const { watchUntil } = store.state;
+    const end = watchUntil === undefined ? Infinity : Date.parse(watchUntil);
+    const isOver = () => Date.now() >= end;
+    const OVER = 'The run was over before this was finished, so nothing was merged and the pull request stays open.';
     const save = (changes: Changes, issues?: IssueChanges) => store.updatePublication(id, changes, issues);
     const about = { publication: id, repository };
     const coveredBy = (keys: readonly string[]) =>
@@ -74,7 +78,7 @@ export function createPublisher(workspace: Workspace, config: PublisherConfig): 
 
     /** Looks until `look` finds something or the step's time is over. Always looks once, also when a restart came late. */
     async function waitFor<T>(what: string, look: () => Promise<T | undefined>): Promise<{ found: T } | { problem: string }> {
-      const deadline = Date.parse(store.publication(id).since) + limitMs;
+      const deadline = Math.min(end, Date.parse(store.publication(id).since) + limitMs);
       for (let attempt = 0; ; attempt++) {
         let problem = `SonarQube has no result for ${what}`;
         try {
@@ -84,7 +88,9 @@ export function createPublisher(workspace: Workspace, config: PublisherConfig): 
           problem = redactSecrets(error instanceof Error ? error.message : String(error), config.knownSecrets);
         }
         const left = deadline - Date.now();
-        if (left <= 0) return { problem: `${problem.replace(/\.$/, '')} within the limit of ${Math.round(limitMs / 60_000)} minutes.` };
+        const sentence = problem.endsWith('.') ? problem.slice(0, -1) : problem;
+        if (isOver()) return { problem: `${sentence} before the end of the run.` };
+        if (left <= 0) return { problem: `${sentence} within the limit of ${Math.round(limitMs / 60_000)} minutes.` };
         const delayMs = Math.min(left, delays[Math.min(attempt, delays.length - 1)]!);
         log('publish.waiting', { ...about, problem, delayMs });
         await sleep(delayMs);
@@ -180,19 +186,29 @@ export function createPublisher(workspace: Workspace, config: PublisherConfig): 
         }
         const notPassed = forAll(issues, { sonarqube: `not passed by SonarQube: ${check.detail ?? 'no reason given'}` });
         if (check.verdict === 'no result') {
-          finish('not passed', { ...saved, reason: check.detail ?? '' }, notPassed);
+          if (isOver()) finish('out of time', { ...saved, reason: `${OVER} ${check.detail ?? ''}` }, notPassed);
+          else finish('not passed', { ...saved, reason: check.detail ?? '' }, notPassed);
           return;
         }
         if (takenOut !== undefined) {
           finish('not passed', { ...saved, reason: `The quality gate failed again after fixes were taken out: ${check.detail}.` }, notPassed);
           return;
         }
-        const culprits = await findCulprits(publication, failed, newIssues);
+        const isTest = (key: string) => store.issue(key).test !== undefined;
+        const named = await findCulprits(publication, failed, newIssues);
+        // Duplicated lines, for example, name no issue. The tests then go first, because they are new code.
+        const suspects = named.length > 0 ? named : issues.filter(isTest);
+        // Without its test, a fix that was only accepted thanks to one has nothing to rest on.
+        const culprits = suspects.some(isTest) ? issues.filter((key) => suspects.includes(key) || store.issue(key).maxAttempts !== undefined) : suspects;
         if (culprits.length === 0) finish('not passed', { ...saved, reason: `The quality gate failed (${check.detail}), and no single fix could be named as the cause.` }, notPassed);
         else save({ ...saved, step: 'repairing', takenOut: culprits }, notPassed);
       },
 
       async repairing({ head, issues, checks, takenOut = [] }) {
+        if (isOver()) {
+          finish('out of time', { takenOut: [], reason: `${OVER} The quality gate had failed: ${checks.at(-1)?.detail ?? 'no reason given'}.` });
+          return;
+        }
         const result = await remover.takeOut(target.projectKey, head, takenOut, log);
         const why = checks.at(-1)?.detail ?? 'the quality gate failed';
         if (result.problem !== undefined) {
@@ -217,14 +233,16 @@ export function createPublisher(workspace: Workspace, config: PublisherConfig): 
           if (now.head !== head) return { reason: `The pull request is at commit ${now.head.slice(0, 10)}, which is not the one SonarQube passed.` };
           if (now.mergeCommit !== undefined) return { commit: now.mergeCommit };
           if (!now.open) return { reason: 'Someone closed the pull request.' };
+          if (isOver()) return { reason: `${OVER} SonarQube had passed it.`, over: true };
           return { commit: await github.merge(repository, number, head) };
         });
-        if (merged.commit === undefined) finish('stopped', { reason: merged.reason });
+        if (merged.commit === undefined) finish(merged.over ? 'out of time' : 'stopped', { reason: merged.reason });
         else recordMerge(merged.commit);
       },
 
       async confirming({ issues, mergeCommit, pullRequest }) {
-        const all = [...issues, ...coveredBy(issues)];
+        // SonarQube knows nothing of the crew's own test tasks.
+        const all = [...issues, ...coveredBy(issues)].filter((key) => store.issue(key).test === undefined);
         const answer = await waitFor(`the merge commit ${mergeCommit!.slice(0, 10)}`, async () =>
           (await isAnalysed(sonar, target.projectKey, mergeCommit!, log)) ? readClosedIssues(sonar, target.projectKey, all, log) : undefined);
         if ('problem' in answer) {
@@ -260,22 +278,23 @@ export function createPublisher(workspace: Workspace, config: PublisherConfig): 
   }
 
   /** The accepted fixes of a target that are not merged yet, and whether enough of them are new. */
-  function dueIn(store: StateStore, target: string): readonly IssueRecord[] {
+  function dueIn(store: StateStore, target: string, final: boolean): readonly IssueRecord[] {
     const publications = (store.state.publications ?? []).filter((publication) => publication.target === target);
     const merged = new Set(publications.filter(({ outcome }) => outcome === 'merged').flatMap(({ issues }) => issues));
     const tried = new Set(publications.flatMap(({ issues }) => issues));
     const own = store.state.issues.filter((issue) => issue.target === target);
     const accepted = own.filter((issue) => issue.status === 'accepted' && !merged.has(issue.key));
-    const fresh = accepted.filter(({ key }) => !tried.has(key)).length;
-    const due = fresh >= FIXES_PER_PULL_REQUEST || (fresh > 0 && own.every(isFinished));
+    const fresh = accepted.filter(({ key }) => !tried.has(key));
+    // Tests come one at a time, so an empty queue alone does not make them due.
+    const due = fresh.length >= FIXES_PER_PULL_REQUEST || (own.every(isFinished) && (final ? fresh.length > 0 : fresh.some(({ test }) => !test)));
     return due ? accepted : [];
   }
 
   return {
-    async publishDue(store, log) {
+    async publishDue(store, log, { final = false } = {}) {
       for (const { id, step } of store.state.publications ?? []) if (step !== 'finished') await attempt(store, id, log);
       for (const projectKey of new Set(store.state.issues.map((issue) => issue.target))) {
-        const issues = dueIn(store, projectKey);
+        const issues = dueIn(store, projectKey, final);
         if (issues.length === 0) continue;
         const { repository } = workspace.target(projectKey);
         if (repository === undefined) continue;

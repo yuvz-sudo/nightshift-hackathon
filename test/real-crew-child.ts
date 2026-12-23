@@ -18,6 +18,8 @@ export interface ChildSetup {
   /** With it, accepted fixes are published to the fake GitHub. */
   readonly sonarUrl?: string;
   readonly analysisLimitMs?: number;
+  /** Has tests written. With numbers, also for code that no fix needs. */
+  readonly tests?: true | Readonly<Record<string, number>>;
 }
 
 if (import.meta.main) {

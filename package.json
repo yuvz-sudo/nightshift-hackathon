@@ -12,6 +12,7 @@
     "start": "node --env-file-if-exists=.env src/main.ts",
     "plan": "node --env-file-if-exists=.env src/plan.ts",
     "review:check": "node --env-file-if-exists=.env src/review-check.ts",
+    "trial": "node --env-file-if-exists=.env src/trial.ts",
     "test": "node --test \"test/**/*.test.ts\"",
     "lint": "tsc --noEmit && eslint ."
   },

@@ -27,6 +27,44 @@ export interface Issue {
   readonly severity: string;
   readonly type: string;
   readonly effortMinutes?: number;
+  /** Only when the work is to write a test for a function, which `file` and the lines then name. */
+  readonly test?: TestTask;
+}
+
+export interface TestTask {
+  readonly functionName: string;
+  /** The one file the test writer may add. */
+  readonly path: string;
+  /** Lines of `file` that kept a fix from being accepted. The test has to run them. */
+  readonly mustRun: readonly number[];
+}
+
+/** What was shown about an accepted test. */
+export interface TestProof {
+  /** Lines that no test ran before. */
+  readonly linesNewlyRun: number;
+  /** Small changes made to the code to break it, and how many of them the test noticed. */
+  readonly changesTried: number;
+  readonly changesCaught: number;
+}
+
+/** Where a fix changed code that no test runs. The lines belong to `commit`. */
+export interface UncoveredCode {
+  readonly commit: string;
+  readonly places: readonly { readonly path: string; readonly line: number }[];
+}
+
+/** A test that failed on unchanged code. Either the code or the test is wrong, which a person has to decide. */
+export interface PossibleBug {
+  readonly test: string;
+  readonly output: string;
+}
+
+/** A source file that cannot even be loaded. */
+export interface BrokenFile {
+  readonly target: string;
+  readonly file: string;
+  readonly output: string;
 }
 
 export interface SkippedIssue extends Issue {
@@ -51,10 +89,23 @@ export interface IssueRecord extends Issue {
   evidence?: string;
   /** Only with the status `already_fixed`. */
   coveredBy?: Cover;
+  /** Missing in older runs, like everything below. Tries that failed for another reason than missing tests. */
+  failures?: number;
+  /** Set when the last try failed only because no test runs the code. */
+  uncovered?: UncoveredCode;
+  /** Set when a fix gets one new try after its code got a test. */
+  maxAttempts?: number;
+  proof?: TestProof;
+  possibleBug?: PossibleBug;
 }
 
 /** The first try and one retry. */
 export const MAX_ATTEMPTS = 2;
+
+/** After this many failed tries in one file, the crew leaves the file alone. */
+export const MAX_FAILURES_PER_FILE = 3;
+
+export const attemptsLeft = (issue: IssueRecord) => (issue.maxAttempts ?? MAX_ATTEMPTS) - issue.attempts;
 
 /** What SonarQube said about exactly one pushed commit. */
 export interface GateCheck {
@@ -86,8 +137,8 @@ export interface Publication {
   /** Fixes that caused the failed gate and are to be taken out, or were. */
   readonly takenOut?: readonly string[];
   readonly mergeCommit?: string;
-  /** `stopped`: something other than SonarQube's verdict ended it. */
-  readonly outcome?: 'merged' | 'left for a person' | 'not passed' | 'stopped';
+  /** `stopped`: something other than SonarQube's verdict ended it. `out of time`: the run ended first, and the pull request stays open. */
+  readonly outcome?: 'merged' | 'left for a person' | 'not passed' | 'stopped' | 'out of time';
   readonly reason?: string;
   /** After the merge: which issues SonarQube reports as closed on the default branch, and which not. */
   readonly closed?: readonly string[];
@@ -107,6 +158,19 @@ export interface RunState {
   skipped: SkippedIssue[];
   /** Missing in runs from before pull requests. */
   publications?: Publication[];
+  /** Missing, like the next one, in runs from before tests were written. */
+  brokenFiles?: BrokenFile[];
+  /** How many functions with untested lines were left to work on, by target, at the last look. */
+  untestedLeft?: Readonly<Record<string, number>>;
+}
+
+/** What a look for untested code found. */
+export interface TestScan {
+  readonly task?: Issue;
+  /** Rejected fixes whose code is run by tests now. */
+  readonly unblocked: readonly string[];
+  readonly brokenFiles: readonly BrokenFile[];
+  readonly untestedLeft: Readonly<Record<string, number>>;
 }
 
 const newRecord = (issue: Issue): IssueRecord => ({
@@ -127,6 +191,10 @@ const MOVES: Record<IssueStatus, readonly IssueStatus[]> = {
 
 export function isFinished(issue: IssueRecord): boolean {
   return MOVES[issue.status].length === 0;
+}
+
+export function failuresIn(state: Readonly<RunState>, target: string, file: string): number {
+  return state.issues.filter((issue) => issue.target === target && issue.file === file).reduce((total, issue) => total + (issue.failures ?? 0), 0);
 }
 
 /** Writes to a temp file, then renames, so a reader sees the old content or the new, never part of one. */
@@ -240,17 +308,21 @@ export class StateStore {
     return issue;
   }
 
-  move(key: string, to: IssueStatus, details: Pick<IssueRecord, 'reason' | 'commit' | 'sonarqube' | 'evidence' | 'coveredBy'> = {}): void {
+  move(key: string, to: IssueStatus, details: Pick<IssueRecord, 'reason' | 'commit' | 'sonarqube' | 'evidence' | 'coveredBy' | 'uncovered' | 'proof' | 'possibleBug'> = {}): void {
     const issue = this.issue(key);
     if (!MOVES[issue.status].includes(to)) {
       throw new Error(`Issue ${key} cannot move from ${issue.status} to ${to}.`);
     }
-    if (to === 'fixing' && issue.attempts >= MAX_ATTEMPTS) {
-      throw new Error(`Issue ${key} has used its ${MAX_ATTEMPTS} attempts.`);
+    if (to === 'fixing' && attemptsLeft(issue) <= 0) {
+      throw new Error(`Issue ${key} has used its ${issue.maxAttempts ?? MAX_ATTEMPTS} attempts.`);
     }
     const next: IssueRecord = { ...issue, ...details, status: to, attempts: issue.attempts + (to === 'fixing' ? 1 : 0) };
     // The reason of a rejected first attempt no longer applies.
     if (to === 'accepted') delete next.reason;
+    if (details.uncovered === undefined) {
+      delete next.uncovered;
+      if (to === 'rejected' || (to === 'fixing' && issue.status === 'verifying')) next.failures = (issue.failures ?? 0) + 1;
+    }
     this.#replace(issue, next);
   }
 
@@ -259,9 +331,39 @@ export class StateStore {
     this.#replace(issue, { ...issue, timesMs: { ...issue.timesMs, [phase]: issue.timesMs[phase] + Math.round(ms) } });
   }
 
+  /** How many tries have failed in one source file, for fixes and tests together. */
+  failuresIn(target: string, file: string): number {
+    return failuresIn(this.#state, target, file);
+  }
+
+  /** Saves what a look for untested code found. Safe to repeat. */
+  recordTestScan({ task, unblocked, brokenFiles, untestedLeft }: TestScan): void {
+    const known = this.#state.brokenFiles ?? [];
+    const isNew = ({ target, file }: BrokenFile) => !known.some((other) => other.target === target && other.file === file);
+    const issues = this.#state.issues.map((issue): IssueRecord => {
+      if (!unblocked.includes(issue.key)) return issue;
+      if (issue.status !== 'rejected' || issue.maxAttempts !== undefined) throw new Error(`Issue ${issue.key} cannot be tried again.`);
+      const next: IssueRecord = { ...issue, status: 'queued', maxAttempts: issue.attempts + 1 };
+      delete next.reason;
+      return next;
+    });
+    this.#save({
+      ...this.#state,
+      issues: task && !this.seen().has(task.key) ? [...issues, newRecord(task)] : issues,
+      brokenFiles: [...known, ...brokenFiles.filter(isNew)],
+      untestedLeft,
+    });
+  }
+
   /** Takes every unfinished issue of a target out of the queue. Returns their keys. */
   skipTarget(target: string, reason: string): string[] {
-    const dropped = this.#state.issues.filter((issue) => issue.target === target && !isFinished(issue));
+    return this.skipUnfinished((issue) => issue.target === target, reason);
+  }
+
+  /** Takes the unfinished issues that match out of the queue. Returns their keys. */
+  skipUnfinished(matches: (issue: IssueRecord) => boolean, reason: string): string[] {
+    const dropped = this.#state.issues.filter((issue) => !isFinished(issue) && matches(issue));
+    if (dropped.length === 0) return [];
     this.#save({
       ...this.#state,
       issues: this.#state.issues.filter((issue) => !dropped.includes(issue)),

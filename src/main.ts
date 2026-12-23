@@ -8,6 +8,7 @@ import { createPlanner } from './planner.ts';
 import { createPublisher } from './publisher.ts';
 import { programPath } from './programs.ts';
 import { createReporter } from './reporter.ts';
+import { createTestPlanner } from './test-planner.ts';
 import { createVerifier } from './verifier.ts';
 import { Workspace } from './workspace.ts';
 
@@ -50,6 +51,10 @@ try {
       });
       return {
         planner: createPlanner(planning),
+        testPlanner: createTestPlanner(workspace, {
+          targets: targets.filter(({ projectKey }) => planning.targets.some((target) => target.projectKey === projectKey)),
+          readCode: (projectKey, log) => verifier.readCode(projectKey, log),
+        }),
         fixer: createFixer(workspace, fixing),
         verifier,
         publisher: createPublisher(workspace, { github, sonar: planning.sonar, remover: verifier, knownSecrets: secrets }),
