@@ -37,6 +37,15 @@ interface Candidate {
   readonly size: number;
 }
 
+/** Untested lines in a function that one short test can cover well. Larger functions mostly got tests that had to be refused. */
+const MEDIUM = { min: 4, max: 20 };
+
+/** Medium functions first, then the others. The largest comes first in both groups. */
+function compareCandidates(a: Candidate, b: Candidate): number {
+  const isMedium = ({ size }: Candidate) => size >= MEDIUM.min && size <= MEDIUM.max;
+  return Number(isMedium(b)) - Number(isMedium(a)) || b.size - a.size;
+}
+
 /** Where a line of `path` at commit `from` is at commit `to`. */
 async function moveLine(repo: string, from: string, to: string, path: string, line: number): Promise<number> {
   if (from === to) return line;
@@ -182,7 +191,7 @@ export function createTestPlanner(workspace: Workspace, { targets, readCode, lim
       }
       // Without an end, the run is over with its issues, so it only writes the tests that they need.
       const endless = state.watchUntil === undefined && limits === undefined;
-      const [next] = [...blocking, ...(endless ? [] : others.toSorted((a, b) => b.size - a.size))];
+      const [next] = [...blocking, ...(endless ? [] : others.toSorted(compareCandidates))];
       // A fix that can be tried again comes before the next test.
       return { ...(next && unblocked.length === 0 ? { task: next.task } : {}), unblocked, brokenFiles, untestedLeft };
     },

@@ -42,7 +42,7 @@ An issue that an earlier fix of the same run also resolved is listed as already 
 ## Tests
 
 Targets with `tests` in `targets.json` get new tests: first for code that kept a fix from being accepted, which then gets one
-new try, then for the functions with the most untested lines. A test task may only add one file. A test is kept when
+new try, then for functions with 4 to 20 untested lines, then for all others, the largest first each time. A test task may only add one file. A test is kept when
 
 - it passes three times in a row on the unchanged code, and so do the target's checks,
 - it runs lines that no test ran before,

@@ -199,6 +199,19 @@ test('when Tirion ends without a test file, it is asked again within the same tr
   assert.equal(launches().length, 2);
 });
 
+test('functions of medium size get a test before large and tiny ones, the largest of them first', async (t) => {
+  const sized = (name: string, lines: number) => `export function ${name}(a) {\n${'  a += 2;\n'.repeat(lines)}  return a;\n}\n`;
+  const names = ['large', 'medium', 'smaller', 'tiny'];
+  const nothing: Behaviour[] = ['nothing', 'nothing', 'nothing', 'nothing'];
+  const { run } = await scenario(t, {
+    tests: { one: 5 },
+    files: { 'src/large.js': sized('large', 40), 'src/medium.js': sized('medium', 15), 'src/smaller.js': sized('smaller', 6), 'src/tiny.js': sized('tiny', 1) },
+    script: Object.fromEntries([...names, 'grade'].map((name) => [`Write a test for ${name}`, nothing])),
+  });
+  const { state } = await run();
+  assert.deepEqual(state.issues.map(({ test: task }) => task!.functionName), ['medium', 'smaller', 'grade', 'large', 'tiny']);
+});
+
 test('files that no test loads count as untested, and those that cannot be loaded go to a person', async (t) => {
   const { run } = await scenario(t, {
     files: { 'src/lonely.js': 'export function big(a) {\n  if (a === 1) {\n    return 1;\n  }\n  if (a === 2) {\n    return 2;\n  }\n  return 3;\n}\n', 'src/broken.js': "import { nothing } from './calc.js';\nnothing();\n" },
