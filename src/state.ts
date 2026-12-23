@@ -102,8 +102,8 @@ export interface IssueRecord extends Issue {
 /** The first try and one retry. */
 export const MAX_ATTEMPTS = 2;
 
-/** After this many failed tries in one file, the crew leaves the file alone. */
-export const MAX_FAILURES_PER_FILE = 3;
+/** After this many failed tries at tests for one file, the crew writes no more tests for it. Fixes only have their own limit. */
+export const MAX_TEST_FAILURES_PER_FILE = 3;
 
 export const attemptsLeft = (issue: IssueRecord) => (issue.maxAttempts ?? MAX_ATTEMPTS) - issue.attempts;
 
@@ -193,8 +193,8 @@ export function isFinished(issue: IssueRecord): boolean {
   return MOVES[issue.status].length === 0;
 }
 
-export function failuresIn(state: Readonly<RunState>, target: string, file: string): number {
-  return state.issues.filter((issue) => issue.target === target && issue.file === file).reduce((total, issue) => total + (issue.failures ?? 0), 0);
+export function testFailuresIn(state: Readonly<RunState>, target: string, file: string): number {
+  return state.issues.filter((issue) => issue.test && issue.target === target && issue.file === file).reduce((total, issue) => total + (issue.failures ?? 0), 0);
 }
 
 /** Writes to a temp file, then renames, so a reader sees the old content or the new, never part of one. */
@@ -331,9 +331,9 @@ export class StateStore {
     this.#replace(issue, { ...issue, timesMs: { ...issue.timesMs, [phase]: issue.timesMs[phase] + Math.round(ms) } });
   }
 
-  /** How many tries have failed in one source file, for fixes and tests together. */
-  failuresIn(target: string, file: string): number {
-    return failuresIn(this.#state, target, file);
+  /** How many tries at tests for one source file have failed. Failed fixes do not count. */
+  testFailuresIn(target: string, file: string): number {
+    return testFailuresIn(this.#state, target, file);
   }
 
   /** Saves what a look for untested code found. Safe to repeat. */

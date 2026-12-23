@@ -7,7 +7,7 @@ import { changedPlaces } from './evidence.ts';
 import type { LogEvent } from './events.ts';
 import { diffFile, readFileAt } from './git.ts';
 import { oneLine } from './planner.ts';
-import { MAX_FAILURES_PER_FILE, failuresIn, type BrokenFile, type Issue, type IssueRecord, type RunState } from './state.ts';
+import { MAX_TEST_FAILURES_PER_FILE, testFailuresIn, type BrokenFile, type Issue, type IssueRecord, type RunState } from './state.ts';
 import { functionAt, readSyntax, type SourceFunction } from './syntax.ts';
 import type { Target } from './targets.ts';
 import type { Workspace } from './workspace.ts';
@@ -83,7 +83,7 @@ export function createTestPlanner(workspace: Workspace, { targets, readCode, lim
     const repo = workspace.repo(projectKey);
     const { head, coverage, broken } = await readCode(projectKey, log);
     const seen = new Set(state.issues.map(({ key }) => key));
-    const isOpen = (file: string) => !broken.has(file) && failuresIn(state, projectKey, file) < MAX_FAILURES_PER_FILE;
+    const isOpen = (file: string) => !broken.has(file) && testFailuresIn(state, projectKey, file) < MAX_TEST_FAILURES_PER_FILE;
     const untestedIn = ({ code, run }: FileCoverage) => {
       const ran = new Set(run);
       return code.filter((line) => !ran.has(line));

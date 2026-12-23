@@ -268,15 +268,20 @@ async function fakeRun(t: TestContext, change: (agents: Agents) => Agents, optio
 const queueOf = (issues: readonly Issue[]): Planner => ({ plan: () => Promise.resolve({ queue: issues, skipped: [] }) });
 const testTask = (n: number): Issue => ({ ...fakeIssue(`TEST-${n}`), rule: TEST_RULE, file: `src/${n}.ts`, test: { functionName: 'f', path: `spec/${n}.js`, mustRun: [] } });
 
-test('after 3 failed tries in one file, the file is left alone', async (t) => {
+test('3 failed tries at tests for one file end the tests for it, while every fix there keeps its 2 tries', async (t) => {
+  const inSameFile = (n: number): Issue => ({ ...testTask(n), file: fakeIssue('A').file });
   const { state, calls } = await fakeRun(t, (agents) => ({
     ...agents,
-    planner: queueOf([fakeIssue('A'), fakeIssue('B'), fakeIssue('C'), { ...fakeIssue('D'), file: 'src/other.ts' }]),
-    verifier: { ...agents.verifier, verify: ({ key }) => Promise.resolve({ accepted: key === 'D', reason: 'No.' }) },
+    // The failed fixes come first, so they would use up the limit if they counted.
+    planner: queueOf([fakeIssue('A'), fakeIssue('B'), inSameFile(1), inSameFile(2), inSameFile(3), fakeIssue('C'), testTask(4)]),
+    verifier: { ...agents.verifier, verify: ({ key }) => Promise.resolve({ accepted: key === 'TEST-4', reason: 'No.' }) },
   }));
-  assert.deepEqual(state.issues.map(({ key, status, attempts }) => [key, status, attempts]), [['A', 'rejected', 2], ['B', 'rejected', 1], ['D', 'accepted', 1]]);
-  assert.match(state.skipped.find(({ key }) => key === 'C')!.reason, /3 failed tries/);
-  assert.ok(!calls.includes('fix:C'));
+  assert.deepEqual(state.issues.map(({ key, status, attempts }) => [key, status, attempts]), [
+    ['A', 'rejected', 2], ['B', 'rejected', 2], ['TEST-1', 'rejected', 2], ['TEST-2', 'rejected', 1], ['C', 'rejected', 2], ['TEST-4', 'accepted', 1],
+  ]);
+  assert.deepEqual(state.skipped.map(({ key }) => key), ['TEST-3']);
+  assert.match(state.skipped[0]!.reason, /3 failed tries at tests/);
+  assert.ok(!calls.includes('fix:TEST-3'));
 });
 
 test('tests come after the issues, and new ones are looked for until none is left', async (t) => {

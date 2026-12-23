@@ -14,7 +14,7 @@ import {
 import type { Agents, FixOutcome, IssueContext, Plan, Verdict } from './agents.ts';
 import { EventLog, HEARTBEAT_MS, type LogEvent } from './events.ts';
 import { acquireLock } from './lock.ts';
-import { MAX_ATTEMPTS, MAX_FAILURES_PER_FILE, StateStore, attemptsLeft, isFinished, readJson, writeJsonAtomic } from './state.ts';
+import { MAX_ATTEMPTS, MAX_TEST_FAILURES_PER_FILE, StateStore, attemptsLeft, isFinished, readJson, writeJsonAtomic } from './state.ts';
 import { TargetUnusableError } from './targets.ts';
 import { OutOfTimeError } from './wait.ts';
 
@@ -192,8 +192,8 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
         // An issue already in `verifying` was fixed before the interruption: it only needs verifying.
         if (!issue || issue.status === 'verifying') break;
         const { key, target, file } = issue;
-        if (issue.status === 'queued' && file !== '' && store.failuresIn(target, file) >= MAX_FAILURES_PER_FILE) {
-          const reason = `Left alone after ${MAX_FAILURES_PER_FILE} failed tries in the same file.`;
+        if (issue.status === 'queued' && issue.test && store.testFailuresIn(target, file) >= MAX_TEST_FAILURES_PER_FILE) {
+          const reason = `Left alone after ${MAX_TEST_FAILURES_PER_FILE} failed tries at tests for the same file.`;
           leaveOut(store.skipUnfinished((other) => other.key === key, reason), reason);
           continue;
         }
@@ -240,7 +240,8 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
         const { accepted, reason = 'No reason given.', final = false, commit, sonarqube, evidence, uncovered, proof, possibleBug } = verdict ?? { accepted: false };
         // A possible bug stays on record, whatever another try brings.
         const why = { reason, ...(uncovered === undefined ? {} : { uncovered }), ...(possibleBug === undefined ? {} : { possibleBug }) };
-        const mayRetry = () => !final && !isLate() && attemptsLeft(issue) > 0 && store.failuresIn(target, file) + (uncovered ? 0 : 1) < MAX_FAILURES_PER_FILE;
+        // The try that just failed is not counted in the state yet.
+        const mayRetry = () => !final && !isLate() && attemptsLeft(issue) > 0 && (!issue.test || store.testFailuresIn(target, file) + 1 < MAX_TEST_FAILURES_PER_FILE);
         if (!verdict) {
           // It left the queue.
         } else if (accepted) {

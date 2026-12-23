@@ -177,6 +177,7 @@ test('a rejected fix is tried once more with the reason, and can then be accepte
   assert.equal(state.issues[0]!.attempts, 2);
   assert.equal(commits.length, 1);
   assert.match(source, /good 1/);
+  assert.match(launches()[0]!.prompt, /maximum line length, wrap it/);
   assert.match(launches()[1]!.prompt, /"previousAttempt": ".*check.*fails: expected good but found broken/);
   assert.match(readFileSync(join(runDir, 'diffs', 'ISSUE-1.1.patch'), 'utf8'), /broken 1/);
 });

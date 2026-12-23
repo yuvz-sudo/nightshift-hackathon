@@ -35,7 +35,8 @@ agrees. Code that no test runs may only get two mechanical changes, whose exact 
 before `parseInt`, `parseFloat` or `NaN`, and `type="submit"` on a plain `<button>` without a type. The report never
 calls these tested. A line that ran is not proof that it is right, so a person still has to read the diffs.
 
-After 3 failed tries in the same file, the crew leaves that file alone.
+Each SonarQube issue gets up to 2 tries, whatever else failed in its file. After 3 failed tries at tests for the same file,
+the crew writes no more tests for that file. Failed fixes do not count towards this.
 
 An issue that an earlier fix of the same run also resolved is listed as already fixed, with the commit that did it.
 
