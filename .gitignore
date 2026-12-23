@@ -1,5 +1,6 @@
 # Crew run records
-runs/
+runs/*
+!runs/published/
 
 # Logs
 logs

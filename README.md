@@ -1,5 +1,81 @@
-# nightshift-hackathon
-AI agents that do a boring developer chore overnight. Built for the Night Shift hackathon.
+# Nightshift
+
+**An overnight crew that clears a SonarQube backlog, and has to prove every change before it is merged.**
+
+Built with [Tirion](https://www.sonarsource.com/) and run on [Omega](https://github.com/future-agi/omega) for the WeMakeDevs Night Shift hackathon.
+
+On its first real try, the crew accepted a wrong fix. The tests passed and the AI reviewer approved it, but no test ever ran that code.
+That is why every change now has to earn its merge.
+
+## The crew
+
+| Who | Runs on | Job | Hands over |
+| --- | --- | --- | --- |
+| Planner | Omega agent | Reads open issues from SonarQube Cloud, skips risky rules, orders the rest | A saved queue |
+| Fixer | Tirion, supervised by Omega | Makes one fix, or writes one test file, in a confined copy of the repo | A diff |
+| Verifier | Code, then an Omega reviewer agent | Runs the project's checks and confirms that they run the changed lines | Accepted, or back to the Fixer once with the reason |
+| Publisher | Code only | Pushes a branch, opens a pull request, waits for SonarQube's verdict on that exact commit | A merge, or a pull request left open |
+| Reporter | Code, plus an Omega agent for the summary | Writes the morning report, bad news first | `report.md` |
+
+Every code change is made by Tirion. Nothing is merged until SonarQube has passed it.
+
+## What it did on its own
+
+The final run worked for 6 hours 30 minutes on 23 December 2026, 11:37 to 18:07 IST, with 0 restarts and nobody answering it.
+
+| | |
+| --- | --- |
+| SonarQube fixes accepted | 85 (73 run by tests, 12 mechanical and marked untested) |
+| Issues already solved by one of those fixes | 23 |
+| Fixes rejected | 19 |
+| New tests kept | 9 of 78 |
+| Pull requests merged by the crew | 9, each after SonarQube passed the exact commit |
+| Left for a person | [1 pull request](https://github.com/yuvz-sudo/Paytm-Hackathon/pull/1) with 12 fixes and 6 tests, passed by SonarQube |
+
+| Run | Length | Restarts | Records |
+| --- | --- | --- | --- |
+| Final | 6 h 30 min | 0 | [log](runs/published/final/events.jsonl), [morning report](runs/published/final/report.md) |
+| First night, before the crew could publish | 6 h 30 min | 0 | [log](runs/published/first-night/events.jsonl), [report](runs/published/first-night/report.md) |
+| Pull-the-plug test in the demo video | short | 1, killed on purpose | [log](runs/published/pull-the-plug/events.jsonl), [report](runs/published/pull-the-plug/report.md) |
+
+These are the crew's own files. The only change is that the home folder in paths was shortened to `~`. Times in the logs are UTC.
+
+SonarQube also said no. It refused the crew's test for `TagPath.js` because 32.5% of its new lines were duplicated and the limit is 3%.
+The crew took the test out. Hours later, three other tests passed in the same pull request, and it merged those.
+
+## When the plug is pulled
+
+Every state change is written to disk before the next step starts, and Omega checkpoints the workflow. `npm start` resumes an unfinished run:
+
+- finished work is not repeated,
+- an interrupted fix starts again from a clean copy,
+- before it pushes, opens or merges, the crew asks GitHub what already exists.
+
+The tests kill the crew at several points, including after a push, after opening a pull request and after a merge. The demo video shows a real kill.
+
+## Known limits
+
+- The local model writes weak tests. Only 9 of 78 test tasks gave one worth keeping.
+- The crew does not check a test for repeated lines before SonarQube does.
+- The reviewer model approves too easily, so it never decides alone.
+- Merges rely on the project's checks, run locally, and on SonarQube. The crew does not wait for a repository's own CI.
+- A line that a test ran is not proof that the line is right.
+
+## AI tools used besides Tirion
+
+- **Claude Code** wrote the plan and the milestone prompts in `docs/`, reviewed Tirion's plans and code, ran the tests, checked SonarQube results, drafted this README and the submission text, and edited the demo video.
+- **qwen3-coder**, run locally with Ollama, is the model behind the crew's agents and its Tirion fixer.
+
+## Run it
+
+You need macOS, Node 22.18 or newer, Python 3, Tirion, the GitHub CLI signed in, Ollama with `qwen3-coder`, and the repos in `targets.json` cloned to the paths it gives.
+The crew pushes to GitHub, so change `targets.json` and the allowed owner in `src/github.ts` to your own first.
+
+```
+npm install
+export SONAR_ORGANIZATION=<your organization> CREW_MODEL=ollama:qwen3-coder:latest CREW_FIXER_MODEL=ollama:qwen3-coder:latest CREW_WATCH_HOURS=6.5
+caffeinate -ims sh -c 'until npm start; do sleep 60; done'
+```
 
 ## Commands
 
