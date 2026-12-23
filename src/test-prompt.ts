@@ -23,7 +23,9 @@ Rules:
 - The test must run the lines in "untestedLines". When "linesThatMatterMost" is not empty, those come first.
 - Work out the expected results by reading the code step by step, and assert exact values. A test that would
   still pass with a flipped comparison, a changed number or a missing return value is refused.
-- Assert intended behaviour. Do not assert a result that looks like a bug.
+  Never only assert that a result exists, such as "is not None" or "toBeDefined". Do not guess lengths or positions.
+- Assert intended behaviour. Do not assert a result that looks like a bug, also not to make a failed test pass.
+- Only the file counts: create it with a tool. A test that only stands in your answer is lost.
 - No network, real clock, random values, timers, environment variables or secrets. Do not skip any test.
 - Follow the style and the test framework of "examples". A few short tests are better than many. At most ${MAX_TEST_LINES} lines.
 - You cannot run commands. The test runs after you finish.

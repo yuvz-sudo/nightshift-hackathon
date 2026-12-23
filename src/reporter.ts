@@ -287,7 +287,7 @@ function render(input: Facts, facts: Collected, summary: string): string {
     [
       BUGS,
       possibleBugs.length + brokenFiles.length === 0 ? 'None.' : [
-        ...possibleBugs.map((issue) => `### ${plain(issue.test!.functionName)} in ${place(issue)} (${plain(issue.target)})\n\nThis test fails on the unchanged code. Either the code or the test is wrong. It was not kept.\n\n${block(issue.possibleBug!.test)}\n\nIts output:\n\n${block(issue.possibleBug!.output)}`),
+        ...possibleBugs.map((issue) => `### ${plain(issue.test!.functionName)} in ${place(issue)} (${plain(issue.target)})\n\nThis test fails on the unchanged code. Either the code or the test is wrong. It was not kept.${issue.status === 'accepted' ? ' Another test of the same function was.' : ''}\n\n${block(issue.possibleBug!.test)}\n\nIts output:\n\n${block(issue.possibleBug!.output)}`),
         ...(brokenFiles.length > 0 ? [`### Files that cannot be loaded\n\n${list(brokenFiles.map(({ target, file, output }) => `${code(file)} in ${plain(target)}: ${plain(output)}`), '')}`] : []),
       ].join('\n\n'),
     ],

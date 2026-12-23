@@ -268,6 +268,11 @@ export function createFixer(workspace: Workspace, config: FixerConfig): Fixer {
       }
 
       const { patch, files } = await diffWorktree(tree, head);
+      if (issue.test && kind === 'done' && files.length === 0 && !retried) {
+        retried = true;
+        context.log('tirion.retrying', { issue: issue.key, attempt: issue.attempts, problem: 'It ended without writing the test file.' });
+        continue;
+      }
       const secret = looksLikeSecret(changedLines(patch).added.join('\n'), secrets);
       writeFileAtomic(workspace.patchPath(issue.key, issue.attempts), secret ? redactSecrets(patch, secrets) : patch);
       if (secret) return { fixed: false, reason: 'It adds something that looks like a secret.' };

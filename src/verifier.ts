@@ -415,7 +415,7 @@ export function createVerifier(workspace: Workspace, config: VerifierConfig): Ve
       if (failed.some(({ timedOut }) => timedOut)) return { problem: 'The test does not finish.' };
       if (!failed.every((run) => isFailedAssertion(run.output))) return { problem: `The test itself does not work: ${output}` };
       const possibleBug: PossibleBug = { test: redactSecrets(test, config.knownSecrets), output };
-      return { problem: 'The test fails on the unchanged code, so either the code or the test is wrong.', final: true, possibleBug };
+      return { problem: `The test fails on the unchanged code, so either the code or the test is wrong. ${output}`, possibleBug };
     }
 
     const newlyRun = new Map<string, Set<number>>();

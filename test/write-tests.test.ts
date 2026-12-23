@@ -171,15 +171,32 @@ test('a test that the reviewer refuses is not kept', async (t) => {
 });
 
 test('a test that fails on unchanged code is reported as a possible bug and not kept', async (t) => {
-  const { run, launches } = await scenario(t, { script: { [TASK]: [{ write: { TEST: testOf("assert.equal(grade(49), 'pass');") } }] } });
+  const wrong: Behaviour = { write: { TEST: testOf("assert.equal(grade(49), 'pass');") } };
+  const { run } = await scenario(t, { script: { [TASK]: [wrong, wrong] } });
   const { state, statuses, commits, report } = await run();
   assert.deepEqual(statuses, ['rejected']);
-  assert.equal(launches().length, 1, 'another try would only hide the finding');
   assert.match(state.issues[0]!.possibleBug!.output, /AssertionError/);
   assert.deepEqual(commits, []);
   const section = report.slice(report.indexOf('## Possible bugs for a person'));
   assert.ok(section.includes("assert.equal(grade(49), 'pass');"), report);
   assert.match(section, /AssertionError/);
+});
+
+test('a possible bug stays in the report when a second test is kept', async (t) => {
+  const { run } = await scenario(t, { script: { [TASK]: [{ write: { TEST: testOf("assert.equal(grade(49), 'pass');") } }, { write: { TEST: GOOD } }] } });
+  const { statuses, commits, report } = await run();
+  assert.deepEqual(statuses, ['accepted']);
+  assert.equal(commits.length, 1);
+  assert.match(report, /1 possible bug found by tests/);
+  assert.match(report, /It was not kept\. Another test of the same function was\./);
+});
+
+test('when Tirion ends without a test file, it is asked again within the same try', async (t) => {
+  const { run, launches } = await scenario(t, { script: { [TASK]: ['nothing', { write: { TEST: GOOD } }] } });
+  const { state, statuses } = await run();
+  assert.deepEqual(statuses, ['accepted']);
+  assert.equal(state.issues[0]!.attempts, 1);
+  assert.equal(launches().length, 2);
 });
 
 test('files that no test loads count as untested, and those that cannot be loaded go to a person', async (t) => {

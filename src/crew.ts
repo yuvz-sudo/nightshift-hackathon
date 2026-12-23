@@ -238,7 +238,8 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
           else verdict = { accepted: false, reason: `The verifier failed: ${messageOf(error)}` };
         }
         const { accepted, reason = 'No reason given.', final = false, commit, sonarqube, evidence, uncovered, proof, possibleBug } = verdict ?? { accepted: false };
-        const why = { reason, ...(uncovered === undefined ? {} : { uncovered }) };
+        // A possible bug stays on record, whatever another try brings.
+        const why = { reason, ...(uncovered === undefined ? {} : { uncovered }), ...(possibleBug === undefined ? {} : { possibleBug }) };
         const mayRetry = () => !final && !isLate() && attemptsLeft(issue) > 0 && store.failuresIn(target, file) + (uncovered ? 0 : 1) < MAX_FAILURES_PER_FILE;
         if (!verdict) {
           // It left the queue.
@@ -253,7 +254,7 @@ function stepBodies(agents: Agents, store: StateStore, log: EventLog, activity: 
           move(key, 'fixing', why);
           retrying = key;
         } else {
-          move(key, 'rejected', { ...why, ...(possibleBug === undefined ? {} : { possibleBug }) });
+          move(key, 'rejected', why);
         }
       }
       dropLateWork();
